@@ -18,6 +18,7 @@ use crate::api::{
 };
 use crate::bit_reader::BitReader;
 use crate::error::{Error, Result};
+use crate::frame::modular::ModularChannelCache;
 use crate::frame::{DecoderState, Frame, HfMetaSplitter, LfImageSplitter, Section};
 use crate::headers::FileHeader;
 use crate::headers::encodings::UnconditionalCoder;
@@ -71,6 +72,7 @@ impl SectionState {
 }
 
 struct Record {
+    channels: Option<Arc<ModularChannelCache>>,
     header: FrameHeader,
     toc: Toc,
     frame_counters_before: (usize, usize),
@@ -107,20 +109,40 @@ impl ReplayCache {
         self.records.retain(|id, _| live.contains(id));
     }
 
+    fn unset_target(&mut self) {
+        if let Some(id) = self.target.take() {
+            // Once only a reference, keep its compressed representation alone.
+            let record = self.records.get_mut(&id).unwrap();
+            record.channels = None;
+        }
+    }
+
     fn clear_target(&mut self) {
         if self.target.is_some() {
-            self.target = None;
+            self.unset_target();
             self.prune();
         }
     }
 
-    fn begin(&mut self, frame: &Frame, frame_counters_before: (usize, usize)) {
+    fn begin(
+        &mut self,
+        frame: &mut Frame,
+        frame_counters_before: (usize, usize),
+        cache_decoded: bool,
+    ) {
         let dependencies = used_slots(frame.header())
             .into_iter()
             .zip(self.slots)
             .filter_map(|(used, id)| if used { id } else { None })
             .collect();
+        if cache_decoded
+            && (frame.header().encoding == Encoding::Modular
+                || frame.header().num_extra_channels > 0)
+        {
+            frame.channel_cache = Some(Arc::default());
+        }
         self.pending = Some(Record {
+            channels: frame.channel_cache.clone(),
             header: frame.header().clone(),
             toc: frame.toc().clone(),
             frame_counters_before,
@@ -152,7 +174,7 @@ impl ReplayCache {
 
     fn reset(&mut self, keep: [bool; 8]) {
         self.pending = None;
-        self.target = None;
+        self.unset_target();
         for (slot, keep) in self.slots.iter_mut().zip(keep) {
             if !keep {
                 *slot = None;
@@ -269,9 +291,16 @@ impl FrameInfo {
             .or(self.frame.as_ref().map(|x| x.header()))
     }
 
-    pub(super) fn begin_record(&mut self, frame_counters_before: (usize, usize)) {
-        self.replay
-            .begin(self.frame.as_ref().unwrap(), frame_counters_before);
+    pub(super) fn begin_record(
+        &mut self,
+        frame_counters_before: (usize, usize),
+        cache_decoded: bool,
+    ) {
+        self.replay.begin(
+            self.frame.as_mut().unwrap(),
+            frame_counters_before,
+            cache_decoded,
+        );
     }
 
     pub(super) fn finish_frame(
@@ -976,7 +1005,7 @@ impl CodestreamParser {
             let r = &cache.records[&id];
             replay.frame_header = Some(r.header.clone());
             replay.frame_counters = r.frame_counters_before;
-            replay.create_frame(
+            let frame = replay.create_frame(
                 r.toc.clone(),
                 file,
                 options,
@@ -986,6 +1015,7 @@ impl CodestreamParser {
                 self.downsample_factor,
                 viewport,
             )?;
+            frame.channel_cache = r.channels.clone();
             if let Some(slot) = stored_slot(&r.header) {
                 slots[slot] = Some(id);
             }

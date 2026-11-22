@@ -533,7 +533,10 @@ impl CodestreamParser {
 
                     if !matches!(process_mode, ProcessMode::Skip(..)) {
                         if decode_options.enable_repeated_decoding && !is_preview {
-                            self.frame_info.begin_record(frame_counters_before);
+                            self.frame_info.begin_record(
+                                frame_counters_before,
+                                process_mode == ProcessMode::Process,
+                            );
                         }
                         self.frame_info.dequeue_ready_sections();
                     }
