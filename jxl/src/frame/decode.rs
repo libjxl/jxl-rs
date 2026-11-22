@@ -654,7 +654,7 @@ impl Frame {
                 vec![]
             } else {
                 (0..self.header.num_groups())
-                    .map(|_| Ok(Mutex::new(Vec::new())))
+                    .map(|_| Ok(Mutex::new(Default::default())))
                     .collect::<Result<_>>()?
             };
 
@@ -854,6 +854,7 @@ impl Frame {
                 &self.header,
                 lf_global,
                 hf_global,
+                self.cache.vardct_coeff_cache(),
                 hf_meta,
                 lf_image,
                 &self

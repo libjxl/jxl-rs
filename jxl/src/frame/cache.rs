@@ -3,19 +3,24 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use super::Frame;
 use super::modular::ModularChannelCache;
+use super::{Frame, GroupCoefficients};
 use crate::headers::frame_header::{Encoding, FrameHeader};
-use crate::util::sync::Arc;
+use crate::util::sync::{Arc, Mutex};
+
+/// Per-group cache of decoded VarDCT coefficients, populated once all passes of a group complete.
+pub(super) type VarDctCoeffCache = Vec<Mutex<Option<GroupCoefficients>>>;
 
 #[derive(Clone, Default)]
 pub(crate) struct FrameCache {
+    coeff_cache: Option<Arc<VarDctCoeffCache>>,
     channel_cache: Option<Arc<ModularChannelCache>>,
 }
 
 impl std::fmt::Debug for FrameCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FrameCache")
+            .field("coeff_cache", &self.coeff_cache.as_ref().map(|_| ()))
             .field("channel_cache", &self.channel_cache.as_ref().map(|_| ()))
             .finish()
     }
@@ -26,7 +31,18 @@ impl FrameCache {
         Self {
             channel_cache: (header.encoding == Encoding::Modular || header.num_extra_channels > 0)
                 .then(Arc::default),
+            coeff_cache: (header.encoding == Encoding::VarDCT).then(|| {
+                Arc::new(
+                    (0..header.num_groups())
+                        .map(|_| Default::default())
+                        .collect(),
+                )
+            }),
         }
+    }
+
+    pub(super) fn vardct_coeff_cache(&self) -> Option<&VarDctCoeffCache> {
+        self.coeff_cache.as_deref()
     }
 
     pub(super) fn modular_channel_cache(&self) -> Option<&ModularChannelCache> {

@@ -26,6 +26,7 @@ use crate::headers::permutation::Permutation;
 use crate::headers::toc::Toc;
 use crate::image::{BufferRecycler, Image, Rect};
 use crate::render::buffer_splitter::{OutputChannelRef, OutputChannelSplitter};
+use crate::util::SharedSnapshot;
 use crate::util::sync::{Arc, Mutex};
 use crate::util::tracing_wrappers::*;
 
@@ -43,6 +44,7 @@ pub mod quantizer;
 pub mod render;
 
 pub(crate) use cache::FrameCache;
+use group::GroupCoefficients;
 pub(crate) use group::VarDctBuffers;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -69,13 +71,11 @@ pub struct PassState {
     histograms: Histograms,
 }
 
-use crate::util::{CacheLine, SharedSnapshot};
-
 pub struct HfGlobalState {
     num_histograms: u32,
     passes: Vec<PassState>,
     dequant_matrices: DequantMatrices,
-    hf_coefficients: Vec<Mutex<Vec<CacheLine>>>,
+    hf_coefficients: Vec<Mutex<GroupCoefficients>>,
     use_i16: bool,
 }
 
