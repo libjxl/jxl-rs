@@ -190,14 +190,15 @@ impl JxlDecoder {
     /// decoder will render the final image downsampled by `2^factor` times.
     ///
     /// This method may fail if crop region becomes unaligned when downsample factor is changed
-    /// (see [`Self::set_crop_region`].)
+    /// (see [`Self::set_crop_region`]).
     ///
     /// # Errors
     ///
-    /// - Returns API usage error when called after the first frame header is decoded.
+    /// - After the first frame header, only allowed for a retained frame or, in
+    ///   repeated decoding mode, between [`Self::start_new_frame`] and [`Self::process`].
     /// - Returns an error if the downsampling factor is out of supported range.
     pub fn set_downsample_factor(&mut self, factor: u8) -> Result<()> {
-        if self.codestream_parser.frame_header_was_decoded() {
+        if !self.codestream_parser.can_change_view() {
             return Err(Error::ApiUsageError(
                 "cannot change downsample factor after first frame header",
             ));
@@ -211,8 +212,8 @@ impl JxlDecoder {
             return Err(Error::InvalidCropRegion);
         }
 
-        self.codestream_parser.downsample_factor = factor;
-        self.codestream_parser.update_size(&self.options);
+        self.codestream_parser
+            .set_downsample_factor(factor, &self.options);
         Ok(())
     }
 
@@ -222,15 +223,15 @@ impl JxlDecoder {
     /// downsample factor is also set, this method returns an error if `origin` is
     /// not aligned to downsampled image grid *before applying image orientation.*
     ///
-    /// This method will fail if frame decoding has already started. In that case, reset the
-    /// decoder before updating the crop region using [`JxlDecoder::reset`].
+    /// After the first frame header, this is only allowed for a retained frame or, in
+    /// repeated decoding mode, between [`Self::start_new_frame`] and [`Self::process`].
     pub fn set_crop_region(&mut self, region: Option<Rect>) -> Result<()> {
         if !self.codestream_parser.image_info.is_complete() {
             return Err(Error::ApiUsageError(
                 "crop region must be set after BasicInfo",
             ));
         }
-        if self.codestream_parser.frame_header_was_decoded() {
+        if !self.codestream_parser.can_change_view() {
             return Err(Error::ApiUsageError(
                 "cannot change crop region after first frame header",
             ));
@@ -265,8 +266,8 @@ impl JxlDecoder {
             return Err(Error::InvalidCropRegion);
         }
 
-        self.codestream_parser.crop_region = region;
-        self.codestream_parser.update_size(&self.options);
+        self.codestream_parser
+            .set_crop_region(region, &self.options);
         Ok(())
     }
 
@@ -325,12 +326,16 @@ impl JxlDecoder {
     ///
     /// Stored frames that the decoder already has are kept; this seeks to the earliest frame
     /// needed to reconstruct any missing ones (or directly to the target frame if none are
-    /// missing), skipping intermediate frames that are not stored.
+    /// missing), skipping intermediate frames that are not stored. In repeated decoding
+    /// mode the caller can select a new view before processing the frame, so reference
+    /// slots are rebuilt instead of being reused at a potentially incompatible resolution.
     pub fn start_new_frame(&mut self, seek_target: VisibleFrameSeekTarget) -> Result<u64> {
         if !self.codestream_parser.image_info.is_complete() {
             return Err(Error::ApiUsageError("cannot seek before BasicInfo"));
         }
-        let checkpoint = self.codestream_parser.start_new_frame(&seek_target);
+        let checkpoint = self
+            .codestream_parser
+            .start_new_frame(&seek_target, &self.options);
         self.box_parser.reset_to_checkpoint(checkpoint);
         Ok(checkpoint.file_position)
     }
@@ -391,11 +396,28 @@ impl JxlDecoder {
         )
     }
 
+    /// Renders the last completed visible (non-preview) frame using the current crop
+    /// and downsample factor. Requires `enable_repeated_decoding`. View changes
+    /// made after frame completion apply only to rerenders, not subsequent frames.
+    pub fn rerender_frame(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer],
+        parallel_runner: Option<&mut (dyn JxlParallelRunner + '_)>,
+    ) -> Result<()> {
+        self.codestream_parser.rerender_frame(
+            &self.options,
+            self.box_parser.is_level5_limits_enforced(&self.options),
+            buffers,
+            parallel_runner.unwrap_or(&mut SequentialRunner),
+        )
+    }
+
     /// Draws all the pixels we have data for.
     ///
     /// Returns `true` if any new pixels were written to `buffers` since the previous call to
     /// `flush_pixels`; returns `false` if no new rendering has happened.
     ///
+    /// Not available when `enable_repeated_decoding` is enabled.
     /// See [`Self::process`] for alignment requirements on `buffers`.
     ///
     /// If this returns an `Err`, the caller must call [`Self::reset`] or drop the decoder before
@@ -405,6 +427,11 @@ impl JxlDecoder {
         buffers: &mut [JxlOutputBuffer],
         parallel_runner: Option<&mut (dyn JxlParallelRunner + '_)>,
     ) -> Result<bool> {
+        if self.options.enable_repeated_decoding {
+            return Err(Error::ApiUsageError(
+                "cannot flush partial pixels in repeated decoding mode",
+            ));
+        }
         let Some(profile) = self.codestream_parser.output_color_profile.as_ref() else {
             return Ok(false);
         };
