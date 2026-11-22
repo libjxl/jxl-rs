@@ -25,6 +25,10 @@ use crate::image::BufferRecycler;
 use crate::util::NewWithCapacity;
 use crate::util::sync::Arc;
 
+mod replay;
+
+use self::replay::ReplayCache;
+
 struct SectionBuffer {
     len: usize,
     data: Vec<u8>,
@@ -56,6 +60,8 @@ pub struct FrameInfo {
     frame_header: Option<FrameHeader>,
     toc_parser: Option<IncrementalTocReader>,
     frame: Option<Box<Frame>>,
+    // DecoderState extracted when dropping a completed frame early while keeping stored slots.
+    finalized_decoder_state: Option<Box<DecoderState>>,
     // Keeps track of whether pixels have been modified.
     pixels_dirty: bool,
     buffer_recycler: Arc<BufferRecycler>,
@@ -67,7 +73,7 @@ pub struct FrameInfo {
     section_state: SectionState,
 
     // Ready section buffers indexed by `Frame::get_section_idx`.
-    ready_sections: Vec<Option<Vec<u8>>>,
+    ready_sections: Vec<Option<Arc<Vec<u8>>>>,
     ready_lf_groups: Vec<usize>,
     // group indices that *might* have new renderable data.
     candidate_hf_sections: HashSet<usize>,
@@ -79,6 +85,8 @@ pub struct FrameInfo {
     keep_slots: [bool; 8],
     // Cumulative samples across consecutive non-visible frames since the last visible frame.
     nonvisible_samples: usize,
+    // Retained compressed sections and caches for repeated rendering / state rebuilds.
+    replay: Option<Box<ReplayCache>>,
 }
 
 impl FrameInfo {
@@ -87,6 +95,7 @@ impl FrameInfo {
             frame_header: None,
             toc_parser: None,
             frame: None,
+            finalized_decoder_state: None,
             sections: VecDeque::new(),
             section_size: 0,
             ready_section_data: 0,
@@ -99,7 +108,17 @@ impl FrameInfo {
             frame_counters: (0, 0),
             keep_slots: [true; 8],
             nonvisible_samples: 0,
+            replay: None,
         }
+    }
+
+    // This prevents allocating `FrameInfo` on the stack.
+    #[inline(never)]
+    fn with_buffer_recycler_boxed(buffer_recycler: Arc<BufferRecycler>) -> Box<Self> {
+        Box::new(Self {
+            buffer_recycler,
+            ..Self::new()
+        })
     }
 
     /// Prepares for a next frame preceded by `frame_counters`, keeping only the stored frames in
@@ -108,14 +127,18 @@ impl FrameInfo {
         self.clear();
         if keep_slots == [false; 8] {
             self.frame = None;
+            self.finalized_decoder_state = None;
             self.pixels_dirty = false;
         }
         self.frame_counters = frame_counters;
         self.keep_slots = keep_slots;
         self.nonvisible_samples = 0;
+        if let Some(replay) = &mut self.replay {
+            replay.reset(keep_slots);
+        }
     }
 
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.frame_header = None;
         self.toc_parser = None;
         self.section_size = 0;
@@ -133,6 +156,45 @@ impl FrameInfo {
         self.frame_header
             .as_ref()
             .or(self.frame.as_ref().map(|x| x.header()))
+    }
+
+    pub(super) fn finish_frame(
+        &mut self,
+        is_rerender_target: bool,
+        keep_state: bool,
+    ) -> Result<()> {
+        if is_rerender_target {
+            self.clear();
+            let frame = self.frame.take().unwrap();
+            if keep_state {
+                self.finalized_decoder_state = Some(frame.finalize()?);
+            }
+        } else if keep_state {
+            self.clear();
+        } else {
+            self.reset((0, 0), [false; 8]);
+        }
+        if (is_rerender_target || keep_state)
+            && let Some(replay) = &mut self.replay
+        {
+            replay.finish(is_rerender_target, keep_state);
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_decoder_state_rebuild(&self, downsampling_shift: u8) -> bool {
+        let current_shift = self
+            .finalized_decoder_state
+            .as_ref()
+            .map(|s| s.output_downsampling_shift)
+            .or_else(|| self.frame.as_ref().map(|f| f.output_downsampling_shift()));
+        current_shift.is_some_and(|shift| shift != downsampling_shift as u32)
+    }
+
+    pub(super) fn clear_replay_target(&mut self) {
+        if let Some(replay) = &mut self.replay {
+            replay.clear_target();
+        }
     }
 
     pub(super) fn frame(&self) -> Option<&Frame> {
@@ -259,6 +321,7 @@ impl FrameInfo {
             .take()
             .map(|x| x.finalize())
             .transpose()?
+            .or_else(|| self.finalized_decoder_state.take())
             .unwrap_or_else(|| {
                 DecoderState::new(
                     ctx.file_header.clone(),
@@ -269,6 +332,11 @@ impl FrameInfo {
                 )
             });
         decoder_state.level5_limits = ctx.level5_limits;
+        decoder_state.output_viewport = ctx.output_viewport;
+        debug_assert_eq!(
+            decoder_state.output_downsampling_shift,
+            ctx.downsampling_shift as u32
+        );
         decoder_state.keep_slots(std::mem::replace(&mut self.keep_slots, [true; 8]));
         let mut frame = Frame::from_header_and_toc(
             self.frame_header.take().unwrap(),
@@ -295,6 +363,7 @@ impl FrameInfo {
         toc: Toc,
         ctx: &FrameDecodeContext<'_>,
         process_mode: ProcessMode,
+        record_for_replay: bool,
     ) -> Result<()> {
         if matches!(process_mode, ProcessMode::Skip(_)) {
             self.prepare_for_frame(&toc);
@@ -304,6 +373,7 @@ impl FrameInfo {
             return Ok(());
         }
 
+        let frame_counters_before = self.frame_counters;
         let frame = self.create_frame(toc, ctx)?;
 
         let mut sections: Vec<_> = frame
@@ -360,10 +430,17 @@ impl FrameInfo {
             self.ready_section_data += n;
         }
 
+        if record_for_replay {
+            self.replay
+                .get_or_insert_with(Default::default)
+                .begin(self.frame.as_deref().unwrap(), frame_counters_before);
+        }
+        self.dequeue_ready_sections();
+
         Ok(())
     }
 
-    pub fn dequeue_ready_sections(&mut self) {
+    fn dequeue_ready_sections(&mut self) {
         // Dequeue ready sections.
         while self
             .sections
@@ -373,14 +450,18 @@ impl FrameInfo {
             let s = self.sections.pop_front().unwrap();
             self.ready_section_data -= s.len;
             self.section_size -= s.len as u64;
-            self.insert_ready_section(s);
+            let data = match &mut self.replay {
+                Some(replay) => replay.record_section(s.section, s.data),
+                None => Arc::new(s.data),
+            };
+            self.insert_ready_section(s.section, data);
         }
     }
 
-    fn insert_ready_section(&mut self, s: SectionBuffer) {
+    fn insert_ready_section(&mut self, section: Section, data: Arc<Vec<u8>>) {
         let frame = self.frame.as_ref().unwrap();
-        self.ready_sections[frame.get_section_idx(s.section)] = Some(s.data);
-        match s.section {
+        self.ready_sections[frame.get_section_idx(section)] = Some(data);
+        match section {
             Section::Lf { group } => self.ready_lf_groups.push(group),
             Section::Hf { group, .. } => {
                 self.candidate_hf_sections.insert(group);
@@ -410,7 +491,7 @@ impl FrameInfo {
         }
     }
 
-    pub fn fill_sections(
+    pub(super) fn fill_sections(
         &mut self,
         input: &mut CodestreamInput,
         buf: &mut SmallBuffer,
@@ -541,7 +622,7 @@ impl FrameInfo {
     // Ok(Some(len)) if we need `len` bytes to make progress
     // Err(_) if there was an error.
     #[inline(never)]
-    pub fn process_sections(
+    pub(super) fn process_sections(
         &mut self,
         borrowed: Option<&[u8]>,
         mut output_buffers: Option<&mut [JxlOutputBuffer<'_>]>,
@@ -560,6 +641,9 @@ impl FrameInfo {
                 for s in self.sections.drain(..) {
                     let (slice, rest) = raw.split_at(s.len);
                     raw = rest;
+                    if let Some(replay) = &mut self.replay {
+                        replay.record_borrowed_section(s.section, slice)?;
+                    }
                     borrowed_sections[frame.get_section_idx(s.section)] = Some(slice);
                     if let Section::Lf { group } = s.section {
                         self.ready_lf_groups.push(group);
@@ -576,12 +660,13 @@ impl FrameInfo {
             .map(|x| x.len - self.ready_section_data);
 
         fn get_section<'a>(
-            owned: &'a [Option<Vec<u8>>],
+            owned: &'a [Option<Arc<Vec<u8>>>],
             borrowed: &[Option<&'a [u8]>],
             idx: usize,
         ) -> Option<&'a [u8]> {
             owned[idx]
                 .as_deref()
+                .map(Vec::as_slice)
                 .or_else(|| borrowed.get(idx).copied().flatten())
         }
 
