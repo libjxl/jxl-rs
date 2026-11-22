@@ -4,9 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use std::cmp::min;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
-use std::sync::Arc;
 
 use jxl_transforms::transform_map::*;
 
@@ -18,7 +17,7 @@ use crate::frame::modular::decode::TreeScratch;
 use crate::frame::modular::transforms::smooth_squeeze::SmoothUpsampleScratch;
 use crate::frame::modular::transforms::step::{TransformDependency, TransformStepChunk};
 use crate::frame::quantizer::{self, LfQuantFactors, QuantizerParams};
-use crate::frame::{ColorCorrelationParams, DataStatus, HfMetaViews};
+use crate::frame::{ColorCorrelationParams, DataStatus, FrameCache, HfMetaViews};
 use crate::headers::bit_depth::BitDepth;
 use crate::headers::frame_header::FrameHeader;
 use crate::headers::modular::{GroupHeader, TransformId};
@@ -26,8 +25,8 @@ use crate::headers::{ImageMetadata, JxlHeader};
 use crate::image::{BufferRecycler, ImageDataType, ImageRect, OwnedRawImage, RawImageRect, Rect};
 use crate::render::buffer_splitter::OutputChannelRef;
 use crate::util::CeilLog2;
-use crate::util::sync::Mutex;
 use crate::util::sync::atomic::{AtomicBool, Ordering};
+use crate::util::sync::{Arc, Mutex};
 use crate::util::tracing_wrappers::*;
 
 mod buffers;
@@ -250,6 +249,7 @@ impl ScratchSpace {
 /// transforms to each of the groups in the input of the transforms.
 #[derive(Debug)]
 pub struct FullModularImage {
+    frame_cache: FrameCache,
     buffer_info: Vec<ModularBufferInfo>,
     transform_steps: Vec<TransformStepChunk>,
     // List of buffer indices of the channels of the modular image encoded in each kind of section.
@@ -312,6 +312,7 @@ impl FullModularImage {
         modular_color_channels: usize,
         br: &mut BitReader,
         recycler: Arc<BufferRecycler>,
+        frame_cache: FrameCache,
         sample_limit: Option<usize>,
         storage: ModularStorage,
         level5_limits: bool,
@@ -359,6 +360,7 @@ impl FullModularImage {
 
         if channels.is_empty() {
             return Ok(Self {
+                frame_cache,
                 buffer_info: vec![],
                 transform_steps: vec![],
                 section_buffer_indices: vec![vec![]; 2 + frame_header.passes.num_passes as usize],
@@ -546,6 +548,7 @@ impl FullModularImage {
         let can_do_partial_render = !has_problematic_palette_transform && !has_small_group_tiles;
 
         Ok(FullModularImage {
+            frame_cache,
             buffer_info,
             transform_steps,
             section_buffer_indices,
@@ -566,6 +569,56 @@ impl FullModularImage {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn decode_subbitstream(
+        &self,
+        stream_id: usize,
+        mut channels: Vec<&mut ModularChannel>,
+        header: Option<GroupHeader>,
+        global_tree: &Option<Tree>,
+        br: &mut BitReader,
+        partial_decoded_buffers: Option<&mut usize>,
+        scratch: &mut ScratchSpace,
+    ) -> Result<()> {
+        if channels
+            .iter()
+            .all(|c| matches!(c.size(self.storage), (0, _) | (_, 0)))
+        {
+            return Ok(());
+        }
+
+        let cache = self.frame_cache.modular_channel_cache();
+        if let Some(cache) = cache
+            && cache.try_restore(stream_id, &mut channels, br)?
+        {
+            return Ok(());
+        }
+
+        let start_bit = br.total_bits_read();
+        decode_modular_subbitstream(
+            channels.iter_mut().map(|c| &mut **c).collect(),
+            self.storage,
+            stream_id,
+            header,
+            global_tree,
+            br,
+            partial_decoded_buffers,
+            scratch,
+            &self.recycler,
+            self.level5_limits,
+        )?;
+        let consumed_bits = br.total_bits_read() - start_bit;
+
+        if let Some(cache) = cache {
+            let channels = channels
+                .iter()
+                .map(|c| c.try_clone(&self.recycler))
+                .collect::<Result<Vec<_>>>()?;
+            cache.insert(stream_id, consumed_bits, channels);
+        }
+        Ok(())
+    }
+
     // Returns whether there is new data in this section and thus we should
     // trigger a global re-render.
     pub fn read_section0(
@@ -584,17 +637,14 @@ impl FullModularImage {
             0,
             &self.recycler,
             |bufs| {
-                decode_modular_subbitstream(
-                    bufs,
-                    self.storage,
+                self.decode_subbitstream(
                     ModularStreamId::GlobalData.get_id(frame_header),
+                    bufs,
                     self.global_header.clone(),
                     global_tree,
                     br,
                     Some(&mut decoded_if_partial),
                     &mut scratch,
-                    &self.recycler,
-                    self.level5_limits,
                 )
             },
         );
@@ -680,19 +730,15 @@ impl FullModularImage {
             grid,
             &self.recycler,
             |bufs| {
-                decode_modular_subbitstream(
-                    bufs,
-                    self.storage,
+                self.decode_subbitstream(
                     stream.get_id(frame_header),
+                    bufs,
                     None,
                     global_tree,
                     br,
                     None,
                     &mut scratch,
-                    &self.recycler,
-                    self.level5_limits,
-                )?;
-                Ok(())
+                )
             },
         )?;
         drop(scratch);
@@ -1394,4 +1440,51 @@ pub(super) fn decode_quant_table(
         recycler.recycle_raw_buffer(channel.data);
     }
     Ok(qtable)
+}
+
+#[derive(Debug)]
+struct CachedStream {
+    consumed_bits: usize,
+    channels: Vec<ModularChannel>,
+}
+
+/// Decoded Modular sub-bitstream channels before inverse transforms, keyed by Modular stream ID.
+#[derive(Debug, Default)]
+pub(super) struct ModularChannelCache {
+    streams: Mutex<HashMap<usize, Arc<CachedStream>>>,
+}
+
+impl ModularChannelCache {
+    fn try_restore(
+        &self,
+        stream_id: usize,
+        channels: &mut [&mut ModularChannel],
+        br: &mut BitReader,
+    ) -> Result<bool> {
+        let Some(cached) = self.streams.lock().unwrap().get(&stream_id).cloned() else {
+            return Ok(false);
+        };
+        debug_assert_eq!(channels.len(), cached.channels.len());
+
+        // Restore channels from cache.
+        br.skip_bits(cached.consumed_bits)?;
+        for (dst, src) in channels.iter_mut().zip(&cached.channels) {
+            dst.shift = src.shift;
+            dst.bit_depth = src.bit_depth;
+            for y in 0..src.data.byte_size().1 {
+                dst.data.row_mut(y).copy_from_slice(src.data.row(y));
+            }
+        }
+        Ok(true)
+    }
+
+    fn insert(&self, stream_id: usize, consumed_bits: usize, channels: Vec<ModularChannel>) {
+        self.streams.lock().unwrap().insert(
+            stream_id,
+            Arc::new(CachedStream {
+                consumed_bits,
+                channels,
+            }),
+        );
+    }
 }

@@ -163,6 +163,11 @@ impl FrameInfo {
         is_rerender_target: bool,
         keep_state: bool,
     ) -> Result<()> {
+        let cache = if is_rerender_target {
+            self.frame.as_deref_mut().unwrap().take_cache()
+        } else {
+            Default::default()
+        };
         if is_rerender_target {
             self.clear();
             let frame = self.frame.take().unwrap();
@@ -177,7 +182,7 @@ impl FrameInfo {
         if (is_rerender_target || keep_state)
             && let Some(replay) = &mut self.replay
         {
-            replay.finish(is_rerender_target, keep_state);
+            replay.finish(is_rerender_target, keep_state, cache);
         }
         Ok(())
     }
@@ -375,6 +380,9 @@ impl FrameInfo {
 
         let frame_counters_before = self.frame_counters;
         let frame = self.create_frame(toc, ctx)?;
+        if record_for_replay && process_mode == ProcessMode::Process {
+            frame.init_cache();
+        }
 
         let mut sections: Vec<_> = frame
             .toc()

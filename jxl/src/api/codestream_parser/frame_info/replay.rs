@@ -9,13 +9,14 @@ use super::FrameInfo;
 use crate::api::codestream_parser::FrameDecodeContext;
 use crate::api::{JxlOutputBuffer, JxlParallelRunner};
 use crate::error::{Error, Result};
-use crate::frame::{Frame, Section};
+use crate::frame::{Frame, FrameCache, Section};
 use crate::headers::frame_header::FrameHeader;
 use crate::headers::toc::Toc;
 use crate::image::BufferRecycler;
 use crate::util::sync::Arc;
 
 struct RecordedFrame {
+    cache: FrameCache,
     header: FrameHeader,
     toc: Toc,
     frame_counters_before: (usize, usize),
@@ -75,6 +76,10 @@ impl ReplayCache {
         let Some(id) = self.rerender_target.take() else {
             return;
         };
+
+        // Clear uncompressed data when the frame becomes reference-only.
+        let frame = self.frames.get_mut(&id).unwrap();
+        frame.cache = FrameCache::default();
         self.decrease_ref(id);
     }
 
@@ -87,6 +92,7 @@ impl ReplayCache {
             .filter_map(|(used, id)| if used { id } else { None })
             .collect();
         self.in_progress_frame = Some(Box::new(RecordedFrame {
+            cache: FrameCache::default(),
             header: frame.header().clone(),
             toc: frame.toc().clone(),
             frame_counters_before,
@@ -96,7 +102,7 @@ impl ReplayCache {
         }));
     }
 
-    pub(super) fn finish(&mut self, is_rerender_target: bool, keep_slots: bool) {
+    pub(super) fn finish(&mut self, is_rerender_target: bool, keep_slots: bool, cache: FrameCache) {
         let Some(mut frame) = self.in_progress_frame.take() else {
             return;
         };
@@ -111,6 +117,7 @@ impl ReplayCache {
             for &dep in &frame.dependencies {
                 self.increase_ref(dep);
             }
+            frame.cache = cache;
             frame.ref_count = initial_refs;
             self.frames.insert(id, frame);
             Some(id)
@@ -200,8 +207,10 @@ impl<'a> FrameReplayer<'a> {
         self.frame_info.frame_header = Some(recorded.header.clone());
         self.frame_info.frame_counters = recorded.frame_counters_before;
         self.frame_info.keep_slots = keep_slots;
-        self.frame_info
+        let frame = self
+            .frame_info
             .create_frame(recorded.toc.clone(), self.ctx)?;
+        frame.set_cache(recorded.cache.clone());
         if let Some(slot) = recorded.header.stored_slot() {
             self.slots[slot] = Some(id);
         }

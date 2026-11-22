@@ -31,6 +31,7 @@ use crate::util::tracing_wrappers::*;
 
 mod adaptive_lf_smoothing;
 mod block_context_map;
+mod cache;
 mod coeff_order;
 pub mod color_correlation_map;
 pub mod decode;
@@ -41,6 +42,7 @@ mod quant_weights;
 pub mod quantizer;
 pub mod render;
 
+pub(crate) use cache::FrameCache;
 pub(crate) use group::VarDctBuffers;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -374,6 +376,7 @@ pub struct Frame {
     // LF groups that received data and thus should trigger a modular
     // re-render of the corresponding groups.
     dirty_lf_groups: BTreeSet<usize>,
+    cache: FrameCache,
     buffer_recycler: Arc<BufferRecycler>,
     // LF groups that received data or have modified neighbors and need to be previewed.
     lf_preview_dirty_groups: BTreeSet<usize>,
