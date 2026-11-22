@@ -134,6 +134,7 @@ pub(super) struct CodestreamParser {
     pub downsampling_shift: u8,
     // This rect is unoriented but not downsampled.
     pub crop_region: Rect,
+    is_view_change_allowed: bool,
 
     /// While seeking: the number of visible frames still to skip before the target.
     visible_frames_to_skip: Option<usize>,
@@ -160,6 +161,7 @@ impl CodestreamParser {
                 origin: (0, 0),
                 size: (0, 0),
             },
+            is_view_change_allowed: true,
             local_buffer: SmallBuffer::new(4096),
             header_needed_bytes: None,
             frame_info: FrameInfo::new(),
@@ -190,6 +192,7 @@ impl CodestreamParser {
             origin: (0, 0),
             size: (0, 0),
         };
+        self.is_view_change_allowed = true;
         self.visible_frames_to_skip = None;
         self.next_frame_index = 0;
         self.slot_frames = [None; 8];
@@ -204,10 +207,17 @@ impl CodestreamParser {
         self.crop_region.downsample_ceil((shift, shift))
     }
 
+    pub(super) fn is_view_change_allowed(&self) -> bool {
+        self.is_view_change_allowed
+    }
+
     pub(super) fn start_new_frame(
         &mut self,
         seek_target: &VisibleFrameSeekTarget,
+        options: &JxlDecoderOptions,
     ) -> BoxParserCheckpoint {
+        self.is_view_change_allowed =
+            !self.frame_header_decoded || options.enable_repeated_decoding;
         // On the way to a seek target, frames that do not matter for it can be decoded wrong,
         // so stored frames are only usable when not in the middle of a frame or a seek.
         let mid_frame = matches!(self.state, ParserState::Sections { .. });
@@ -304,6 +314,19 @@ impl CodestreamParser {
         output_buffers: Option<&mut [JxlOutputBuffer]>,
         parallel_runner: &mut dyn JxlParallelRunner,
     ) -> Result<Event> {
+        if matches!(self.state, ParserState::FrameHeader { .. }) {
+            if self
+                .frame_info
+                .needs_decoder_state_rebuild(self.downsampling_shift)
+            {
+                let level5_limits = input.box_parser().is_level5_limits_enforced(decode_options);
+                self.rebuild_decoder_state(decode_options, level5_limits, parallel_runner)?;
+            }
+            self.frame_info.clear_rerender_target();
+            if self.frame_header_decoded {
+                self.is_view_change_allowed = false;
+            }
+        }
         match self.process_inner(input, decode_options, output_buffers, parallel_runner) {
             Err(Error::OutOfBounds(_))
                 if self.state != ParserState::TrailingData
@@ -391,6 +414,7 @@ impl CodestreamParser {
                         })
                     })?;
                     self.frame_header_decoded = true;
+                    self.is_view_change_allowed = false;
                     self.state = ParserState::Toc { is_preview };
                 }
 
@@ -467,6 +491,7 @@ impl CodestreamParser {
                     } else {
                         self.output_viewport()
                     };
+                    let frame_counters_before = self.frame_info.frame_counters;
                     self.frame_info.make_frame(
                         &mut self.local_buffer,
                         toc,
@@ -481,6 +506,9 @@ impl CodestreamParser {
                     )?;
 
                     if !matches!(process_mode, ProcessMode::Skip(..)) {
+                        if decode_options.enable_repeated_decoding && !is_preview {
+                            self.frame_info.begin_recording_frame(frame_counters_before);
+                        }
                         self.frame_info.dequeue_ready_sections();
                     }
 
@@ -527,10 +555,16 @@ impl CodestreamParser {
                     // animation, which will likely be decoded again (seeking can reuse it).
                     let animation = &self.image_info.file_header().image_metadata.animation;
                     let looping = animation.as_ref().is_some_and(|a| a.num_loops != 1);
-                    if !is_last || (looping && !is_preview) {
-                        self.frame_info.clear();
-                    } else {
-                        self.frame_info.reset((0, 0), [false; 8]);
+                    let keep_state = !is_last || (looping && !is_preview);
+                    let is_rerender_target = !is_preview
+                        && decode_options.enable_repeated_decoding
+                        && process_mode == ProcessMode::Process;
+                    self.frame_info
+                        .finish_frame(is_rerender_target, keep_state)?;
+                    if is_rerender_target {
+                        self.is_view_change_allowed = true;
+                    }
+                    if !keep_state {
                         self.slot_frames = [None; 8];
                     }
                     if !is_last {
