@@ -389,6 +389,10 @@ impl Frame {
         &self.header
     }
 
+    pub(crate) fn output_downsampling_shift(&self) -> u32 {
+        self.decoder_state.output_downsampling_shift
+    }
+
     pub fn progressive_status(&self) -> Option<JxlProgressiveStatus> {
         self.group_status.progressive_status
     }

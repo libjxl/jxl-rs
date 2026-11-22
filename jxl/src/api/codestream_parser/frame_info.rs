@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::IoSliceMut;
 
 use crate::api::box_parser::CodestreamInput;
@@ -52,10 +52,113 @@ impl SectionState {
     }
 }
 
+struct RecordedFrame {
+    header: FrameHeader,
+    toc: Toc,
+    frame_counters_before: (usize, usize),
+    dependencies: Vec<usize>,
+    sections: Vec<Arc<SectionBuffer>>,
+}
+
+#[derive(Default)]
+struct ReplayCache {
+    frames: BTreeMap<usize, Box<RecordedFrame>>,
+    slots: [Option<usize>; 8],
+    in_progress_frame: Option<Box<RecordedFrame>>,
+    rerender_target: Option<usize>,
+}
+
+impl ReplayCache {
+    fn reachable(&self, roots: impl Iterator<Item = usize>) -> BTreeSet<usize> {
+        let mut stack: Vec<_> = roots.collect();
+        let mut live = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if live.insert(id) {
+                stack.extend(&self.frames[&id].dependencies);
+            }
+        }
+        live
+    }
+
+    fn prune(&mut self) {
+        let live = self.reachable(
+            self.slots
+                .iter()
+                .flatten()
+                .copied()
+                .chain(self.rerender_target),
+        );
+        self.frames.retain(|id, _| live.contains(id));
+    }
+
+    fn clear_target(&mut self) {
+        if self.rerender_target.is_some() {
+            self.rerender_target = None;
+            self.prune();
+        }
+    }
+
+    fn begin(&mut self, frame: &Frame, frame_counters_before: (usize, usize)) {
+        let dependencies = frame
+            .header()
+            .used_slots()
+            .into_iter()
+            .zip(self.slots)
+            .filter_map(|(used, id)| if used { id } else { None })
+            .collect();
+        self.in_progress_frame = Some(Box::new(RecordedFrame {
+            header: frame.header().clone(),
+            toc: frame.toc().clone(),
+            frame_counters_before,
+            dependencies,
+            sections: vec![],
+        }));
+    }
+
+    fn finish(&mut self, is_rerender_target: bool, keep_slots: bool) {
+        let Some(frame) = self.in_progress_frame.take() else {
+            return;
+        };
+        let id = self.frames.last_key_value().map_or(0, |(k, _)| k + 1);
+        if keep_slots {
+            if let Some(slot) = frame.header.stored_slot() {
+                self.slots[slot] = Some(id);
+            }
+        } else {
+            self.slots = [None; 8];
+        }
+        self.rerender_target = is_rerender_target.then_some(id);
+        self.frames.insert(id, frame);
+        self.prune();
+    }
+
+    fn reset(&mut self, keep: [bool; 8]) {
+        self.in_progress_frame = None;
+        self.rerender_target = None;
+        for (slot, keep) in self.slots.iter_mut().zip(keep) {
+            if !keep {
+                *slot = None;
+            }
+        }
+        self.prune();
+    }
+
+    fn record_section(&mut self, section: SectionBuffer) -> Arc<SectionBuffer> {
+        let section = Arc::new(section);
+        if let Some(frame) = &mut self.in_progress_frame {
+            frame.sections.push(section.clone());
+        }
+        section
+    }
+}
+
 pub struct FrameInfo {
     frame_header: Option<FrameHeader>,
     toc_parser: Option<IncrementalTocReader>,
     frame: Option<Box<Frame>>,
+    // DecoderState extracted when dropping a completed frame early while keeping stored slots.
+    finalized_decoder_state: Option<Box<DecoderState>>,
+    replay: ReplayCache,
     // Keeps track of whether pixels have been modified.
     pixels_dirty: bool,
     buffer_recycler: Arc<BufferRecycler>,
@@ -67,17 +170,17 @@ pub struct FrameInfo {
     section_state: SectionState,
 
     // Or only section if in single section special case.
-    lf_global_section: Option<SectionBuffer>,
-    lf_sections: Vec<SectionBuffer>,
-    hf_global_section: Option<SectionBuffer>,
+    lf_global_section: Option<Arc<SectionBuffer>>,
+    lf_sections: Vec<Arc<SectionBuffer>>,
+    hf_global_section: Option<Arc<SectionBuffer>>,
     // indexed by group, then by pass.
-    hf_sections: Vec<Vec<Option<SectionBuffer>>>,
+    hf_sections: Vec<Vec<Option<Arc<SectionBuffer>>>>,
     // group indices that *might* have new renderable data.
     candidate_hf_sections: HashSet<usize>,
     // The frame counters before the next frame (visible frames, and non-visible frames since the
     // last visible one), which seed its noise. They are counted here rather than in the decoder
     // state so that frames skipped by a seek count too.
-    frame_counters: (usize, usize),
+    pub(super) frame_counters: (usize, usize),
     // Which stored frames to keep in the next frame's decoder state (see `reset`).
     keep_slots: [bool; 8],
     // Cumulative samples across consecutive non-visible frames since the last visible frame.
@@ -90,6 +193,8 @@ impl FrameInfo {
             frame_header: None,
             toc_parser: None,
             frame: None,
+            finalized_decoder_state: None,
+            replay: ReplayCache::default(),
             sections: VecDeque::new(),
             section_size: 0,
             ready_section_data: 0,
@@ -107,16 +212,24 @@ impl FrameInfo {
         }
     }
 
+    // This prevents allocating `FrameInfo` on the stack.
+    #[inline(never)]
+    fn new_boxed() -> Box<Self> {
+        Box::new(Self::new())
+    }
+
     /// Prepares for a next frame preceded by `frame_counters`, keeping only the stored frames in
     /// `keep_slots`.
     pub fn reset(&mut self, frame_counters: (usize, usize), keep_slots: [bool; 8]) {
         self.clear();
         if keep_slots == [false; 8] {
             self.frame = None;
+            self.finalized_decoder_state = None;
             self.pixels_dirty = false;
         }
         self.frame_counters = frame_counters;
         self.keep_slots = keep_slots;
+        self.replay.reset(keep_slots);
         self.nonvisible_samples = 0;
     }
 
@@ -140,6 +253,45 @@ impl FrameInfo {
         self.frame_header
             .as_ref()
             .or(self.frame.as_ref().map(|x| x.header()))
+    }
+
+    pub(super) fn begin_recording_frame(&mut self, frame_counters_before: (usize, usize)) {
+        self.replay
+            .begin(self.frame.as_ref().unwrap(), frame_counters_before);
+    }
+
+    pub(super) fn finish_frame(
+        &mut self,
+        is_rerender_target: bool,
+        keep_state: bool,
+    ) -> Result<()> {
+        if is_rerender_target {
+            self.clear();
+            self.replay.finish(true, keep_state);
+            let frame = self.frame.take().unwrap();
+            if keep_state {
+                self.finalized_decoder_state = Some(frame.finalize()?);
+            }
+        } else if keep_state {
+            self.clear();
+            self.replay.finish(false, true);
+        } else {
+            self.reset((0, 0), [false; 8]);
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_decoder_state_rebuild(&self, downsampling_shift: u8) -> bool {
+        let current_shift = self
+            .finalized_decoder_state
+            .as_ref()
+            .map(|s| s.output_downsampling_shift)
+            .or_else(|| self.frame.as_ref().map(|f| f.output_downsampling_shift()));
+        current_shift.is_some_and(|shift| shift != downsampling_shift as u32)
+    }
+
+    pub(super) fn clear_rerender_target(&mut self) {
+        self.replay.clear_target();
     }
 
     pub(super) fn frame(&self) -> Option<&Frame> {
@@ -279,6 +431,7 @@ impl FrameInfo {
             .take()
             .map(|x| x.finalize())
             .transpose()?
+            .or_else(|| self.finalized_decoder_state.take())
             .unwrap_or_else(|| {
                 DecoderState::new(
                     file_header.clone(),
@@ -289,6 +442,11 @@ impl FrameInfo {
                 )
             });
         decoder_state.level5_limits = level5_limits;
+        decoder_state.output_viewport = output_viewport;
+        debug_assert_eq!(
+            decoder_state.output_downsampling_shift,
+            downsampling_shift as u32
+        );
         decoder_state.keep_slots(std::mem::replace(&mut self.keep_slots, [true; 8]));
         let mut frame = Frame::from_header_and_toc(
             self.frame_header.take().unwrap(),
@@ -414,11 +572,13 @@ impl FrameInfo {
         {
             let s = self.sections.pop_front().unwrap();
             self.ready_section_data -= s.len;
+
+            let s = self.replay.record_section(s);
             self.insert_ready_section(s);
         }
     }
 
-    fn insert_ready_section(&mut self, s: SectionBuffer) {
+    fn insert_ready_section(&mut self, s: Arc<SectionBuffer>) {
         match s.section {
             Section::LfGlobal => {
                 self.lf_global_section = Some(s);
@@ -777,6 +937,127 @@ impl FrameInfo {
 }
 
 impl CodestreamParser {
+    fn replay_frames(
+        &self,
+        roots: impl Iterator<Item = usize>,
+        keep_final_slots: bool,
+        mut target_output: Option<(usize, &mut [JxlOutputBuffer])>,
+        options: &JxlDecoderOptions,
+        level5_limits: bool,
+        runner: &mut dyn JxlParallelRunner,
+    ) -> Result<Option<Box<DecoderState>>> {
+        let cache = &self.frame_info.replay;
+        let replay_ids = cache.reachable(roots);
+        if replay_ids.is_empty() {
+            return Ok(None);
+        }
+        let pixel_format = self.pixel_format.as_ref().unwrap();
+        let output_profile = self.output_color_profile.as_ref().unwrap();
+
+        // Replay builds fresh frames using the parser's current view. Frame counters seed noise;
+        // skipped unrelated frames must still count towards them.
+        let file_header = self.image_info.file_header();
+        let viewport = self.output_viewport();
+        let mut replay = FrameInfo::new_boxed();
+        replay.buffer_recycler = self.frame_info.buffer_recycler.clone();
+        let mut last_use = BTreeMap::new();
+        for &id in &replay_ids {
+            for &dep in &cache.frames[&id].dependencies {
+                last_use.insert(dep, id);
+            }
+        }
+        if keep_final_slots {
+            for id in cache.slots.into_iter().flatten() {
+                last_use.insert(id, usize::MAX);
+            }
+        }
+        let mut slots = [None; 8];
+        for id in replay_ids {
+            replay.keep_slots = slots.map(|slot| {
+                slot.is_some_and(|dep_id| last_use.get(&dep_id).is_some_and(|&last| last >= id))
+            });
+            let recorded = &cache.frames[&id];
+            replay.frame_header = Some(recorded.header.clone());
+            replay.frame_counters = recorded.frame_counters_before;
+            replay.create_frame(
+                recorded.toc.clone(),
+                file_header,
+                options,
+                pixel_format,
+                output_profile,
+                level5_limits,
+                self.downsampling_shift,
+                viewport,
+            )?;
+            if let Some(slot) = recorded.header.stored_slot() {
+                slots[slot] = Some(id);
+            }
+            for section in &recorded.sections {
+                replay.insert_ready_section(section.clone());
+            }
+            let buffers = match &mut target_output {
+                Some((target_id, bufs)) if *target_id == id => Some(&mut **bufs),
+                _ => None,
+            };
+            let need_more =
+                replay.process_sections(buffers, output_profile, pixel_format, runner)?;
+            debug_assert!(need_more.is_none());
+        }
+        if !keep_final_slots {
+            return Ok(None);
+        }
+        let mut decoder_state = replay.frame.take().unwrap().finalize()?;
+        decoder_state.keep_slots(cache.slots.map(|s| s.is_some()));
+        Ok(Some(decoder_state))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rebuild_decoder_state(
+        &mut self,
+        options: &JxlDecoderOptions,
+        level5_limits: bool,
+        runner: &mut dyn JxlParallelRunner,
+    ) -> Result<()> {
+        let live_slots = self.frame_info.replay.slots;
+        let decoder_state = self.replay_frames(
+            live_slots.into_iter().flatten(),
+            true,
+            None,
+            options,
+            level5_limits,
+            runner,
+        )?;
+        self.frame_info.frame = None;
+        self.frame_info.finalized_decoder_state = decoder_state;
+        Ok(())
+    }
+
+    pub(in crate::api) fn rerender_frame(
+        &mut self,
+        options: &JxlDecoderOptions,
+        level5_limits: bool,
+        buffers: &mut [JxlOutputBuffer],
+        runner: &mut dyn JxlParallelRunner,
+    ) -> Result<()> {
+        let Some(target_id) = self.frame_info.replay.rerender_target else {
+            return Err(Error::ApiUsageError(
+                "no completed frame available for repeated decoding",
+            ));
+        };
+        let pixel_format = self.pixel_format.as_ref().unwrap();
+        validate_output_buffers(buffers, Some(pixel_format))?;
+        self.replay_frames(
+            std::iter::once(target_id),
+            false,
+            Some((target_id, buffers)),
+            options,
+            level5_limits,
+            runner,
+        )?;
+        Ok(())
+    }
+
     pub fn get_and_clear_pixels_dirty(&mut self) -> bool {
         let r = self.frame_info.pixels_dirty;
         self.frame_info.pixels_dirty = false;
