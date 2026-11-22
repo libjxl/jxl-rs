@@ -13,6 +13,52 @@ macro_rules! declare_test_file_common {
                 crate::tests::decode::decode::<f32>(&file, Default::default()).unwrap();
             }
 
+            fn [<compare_repeated_decoding_ $ident>](
+                chunked: bool,
+                parallel_runner: Option<&mut dyn crate::api::JxlParallelRunner>,
+            ) {
+                let path = std::path::Path::new("resources/test/").join($path);
+                let file = std::fs::read(&path).unwrap();
+                crate::tests::compare_repeated_decoding::run(
+                    &path,
+                    &file,
+                    chunked.then_some(1024),
+                    parallel_runner,
+                );
+            }
+
+            #[test]
+            fn [<test_compare_repeated_decoding_ $ident>]() {
+                [<compare_repeated_decoding_ $ident>](false, None)
+            }
+
+            #[test]
+            fn [<test_compare_repeated_decoding_chunked_ $ident>]() {
+                [<compare_repeated_decoding_ $ident>](true, None)
+            }
+
+            #[cfg(not(any(target_family = "wasm", target_arch = "wasm32")))]
+            #[test]
+            fn [<test_compare_repeated_decoding_parallel_ $ident>]() {
+                let parallel_runner: Option<&mut dyn crate::api::JxlParallelRunner> = Some(
+                    &mut crate::tests::parallel_runner::TestParallelRunner {
+                        max_threads: 4,
+                    },
+                );
+                [<compare_repeated_decoding_ $ident>](false, parallel_runner)
+            }
+
+            #[cfg(not(any(target_family = "wasm", target_arch = "wasm32")))]
+            #[test]
+            fn [<test_compare_repeated_decoding_chunked_parallel_ $ident>]() {
+                let parallel_runner: Option<&mut dyn crate::api::JxlParallelRunner> = Some(
+                    &mut crate::tests::parallel_runner::TestParallelRunner {
+                        max_threads: 4,
+                    },
+                );
+                [<compare_repeated_decoding_ $ident>](true, parallel_runner)
+            }
+
             fn [<compare_crop_downsampled_ $ident>](downsampling_shift: u8) {
                 let path = std::path::Path::new("resources/test/").join($path);
                 let file = std::fs::read(&path).unwrap();
