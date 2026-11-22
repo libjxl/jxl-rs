@@ -54,6 +54,7 @@ impl SectionState {
 }
 
 struct RecordedFrame {
+    coeff_cache: Option<Arc<crate::frame::VarDctCoeffCache>>,
     channel_cache: Option<Arc<ModularChannelCache>>,
     header: FrameHeader,
     toc: Toc,
@@ -100,6 +101,7 @@ impl ReplayCache {
         // Once only a reference, keep its compressed representation alone.
         let frame = self.frames.get_mut(&id).unwrap();
         frame.channel_cache = None;
+        frame.coeff_cache = None;
         self.prune();
     }
 
@@ -116,13 +118,21 @@ impl ReplayCache {
             .zip(self.slots)
             .filter_map(|(used, id)| if used { id } else { None })
             .collect();
-        if cache_decoded_data
-            && (frame.header().encoding == Encoding::Modular
-                || frame.header().num_extra_channels > 0)
-        {
-            frame.channel_cache = Some(Arc::default());
+        if cache_decoded_data {
+            if frame.header().encoding == Encoding::Modular || frame.header().num_extra_channels > 0
+            {
+                frame.channel_cache = Some(Arc::default());
+            }
+            if frame.header().encoding == Encoding::VarDCT {
+                frame.coeff_cache = Some(Arc::new(
+                    (0..frame.header().num_groups())
+                        .map(|_| Default::default())
+                        .collect(),
+                ));
+            }
         }
         self.in_progress_frame = Some(RecordedFrame {
+            coeff_cache: frame.coeff_cache.clone(),
             channel_cache: frame.channel_cache.clone(),
             header: frame.header().clone(),
             toc: frame.toc().clone(),
@@ -1008,6 +1018,7 @@ impl CodestreamParser {
                 self.downsampling_shift,
                 viewport,
             )?;
+            frame.coeff_cache = recorded.coeff_cache.clone();
             frame.channel_cache = recorded.channel_cache.clone();
             if let Some(slot) = recorded.header.stored_slot() {
                 slots[slot] = Some(id);
