@@ -16,6 +16,7 @@ use crate::api::{
 };
 use crate::bit_reader::BitReader;
 use crate::error::{Error, Result};
+use crate::frame::modular::ModularChannelCache;
 use crate::frame::{DecoderState, Frame, HfMetaSplitter, LfImageSplitter, Section};
 use crate::headers::FileHeader;
 use crate::headers::encodings::UnconditionalCoder;
@@ -53,6 +54,7 @@ impl SectionState {
 }
 
 struct RecordedFrame {
+    channel_cache: Option<Arc<ModularChannelCache>>,
     header: FrameHeader,
     toc: Toc,
     frame_counters_before: (usize, usize),
@@ -92,13 +94,21 @@ impl ReplayCache {
     }
 
     fn clear_target(&mut self) {
-        if self.rerender_target.is_some() {
-            self.rerender_target = None;
-            self.prune();
-        }
+        let Some(id) = self.rerender_target.take() else {
+            return;
+        };
+        // Once only a reference, keep its compressed representation alone.
+        let frame = self.frames.get_mut(&id).unwrap();
+        frame.channel_cache = None;
+        self.prune();
     }
 
-    fn begin(&mut self, frame: &Frame, frame_counters_before: (usize, usize)) {
+    fn begin(
+        &mut self,
+        frame: &mut Frame,
+        frame_counters_before: (usize, usize),
+        cache_decoded_data: bool,
+    ) {
         let dependencies = frame
             .header()
             .used_slots()
@@ -106,7 +116,14 @@ impl ReplayCache {
             .zip(self.slots)
             .filter_map(|(used, id)| if used { id } else { None })
             .collect();
+        if cache_decoded_data
+            && (frame.header().encoding == Encoding::Modular
+                || frame.header().num_extra_channels > 0)
+        {
+            frame.channel_cache = Some(Arc::default());
+        }
         self.in_progress_frame = Some(Box::new(RecordedFrame {
+            channel_cache: frame.channel_cache.clone(),
             header: frame.header().clone(),
             toc: frame.toc().clone(),
             frame_counters_before,
@@ -134,13 +151,16 @@ impl ReplayCache {
 
     fn reset(&mut self, keep: [bool; 8]) {
         self.in_progress_frame = None;
-        self.rerender_target = None;
         for (slot, keep) in self.slots.iter_mut().zip(keep) {
             if !keep {
                 *slot = None;
             }
         }
-        self.prune();
+        if self.rerender_target.is_some() {
+            self.clear_target();
+        } else {
+            self.prune();
+        }
     }
 
     fn record_section(&mut self, section: SectionBuffer) -> Arc<SectionBuffer> {
@@ -255,9 +275,16 @@ impl FrameInfo {
             .or(self.frame.as_ref().map(|x| x.header()))
     }
 
-    pub(super) fn begin_recording_frame(&mut self, frame_counters_before: (usize, usize)) {
-        self.replay
-            .begin(self.frame.as_ref().unwrap(), frame_counters_before);
+    pub(super) fn begin_recording_frame(
+        &mut self,
+        frame_counters_before: (usize, usize),
+        cache_decoded_data: bool,
+    ) {
+        self.replay.begin(
+            self.frame.as_mut().unwrap(),
+            frame_counters_before,
+            cache_decoded_data,
+        );
     }
 
     pub(super) fn finish_frame(
@@ -979,7 +1006,7 @@ impl CodestreamParser {
             let recorded = &cache.frames[&id];
             replay.frame_header = Some(recorded.header.clone());
             replay.frame_counters = recorded.frame_counters_before;
-            replay.create_frame(
+            let frame = replay.create_frame(
                 recorded.toc.clone(),
                 file_header,
                 options,
@@ -989,6 +1016,7 @@ impl CodestreamParser {
                 self.downsampling_shift,
                 viewport,
             )?;
+            frame.channel_cache = recorded.channel_cache.clone();
             if let Some(slot) = recorded.header.stored_slot() {
                 slots[slot] = Some(id);
             }
