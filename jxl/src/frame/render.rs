@@ -435,20 +435,16 @@ impl Frame {
             }
         }
 
-        let largest_group_area = self.header.group_dim().min(self.header.size().0)
-            * self.header.group_dim().min(self.header.size().1);
+        let largest_group_area = (self.header.group_dim().min(self.header.size().0) as u64
+            * self.header.group_dim().min(self.header.size().1) as u64)
+            .max(1);
 
-        const THREAD_COUNT_DENOMINATOR: usize = 16;
-
-        let mut groups_of_work = 0;
+        let mut weighted_work_area: u64 = 0;
 
         if self.header.encoding == Encoding::VarDCT {
             for (group, _) in groups.iter() {
                 let sz = self.header.group_rect(*group).size;
-                let area = sz.0 * sz.1;
-                if area >= largest_group_area {
-                    groups_of_work += THREAD_COUNT_DENOMINATOR;
-                }
+                weighted_work_area += 2 * (sz.0 as u64 * sz.1 as u64);
                 if self.group_status.channel_status[*group][0] == DataStatus::Final {
                     pipeline_mut!(self, p, p.mark_group_to_rerender(*group));
                 }
@@ -459,12 +455,7 @@ impl Frame {
         // all the decoding/rendering steps that we want to run.
         modular_global.prepare_render(&self.header, |g, c, is_final| {
             let sz = self.header.group_rect(g).size;
-            let area = sz.0 * sz.1;
-            if area >= largest_group_area {
-                groups_of_work += THREAD_COUNT_DENOMINATOR / 2;
-            } else if area * 2 >= largest_group_area {
-                groups_of_work += THREAD_COUNT_DENOMINATOR / 4;
-            }
+            weighted_work_area += sz.0 as u64 * sz.1 as u64;
             self.group_status.update_status(
                 g,
                 c,
@@ -493,10 +484,7 @@ impl Frame {
 
         for g in extra_groups_to_vardct_render.iter() {
             let sz = self.header.group_rect(*g).size;
-            let area = sz.0 * sz.1;
-            if area >= largest_group_area {
-                groups_of_work += THREAD_COUNT_DENOMINATOR / 2;
-            }
+            weighted_work_area += sz.0 as u64 * sz.1 as u64;
         }
 
         const TRANSFORM_STEPS_PER_TASK: usize = 3;
@@ -551,8 +539,10 @@ impl Frame {
             )
         };
 
-        // Avoid significantly more than one thread per largest-group worth of work.
-        let max_threads = groups_of_work.div_ceil(THREAD_COUNT_DENOMINATOR).max(1);
+        // Avoid more than one thread per largest-group worth of work.
+        let max_threads = usize::try_from(weighted_work_area / (2 * largest_group_area))
+            .unwrap_or(usize::MAX)
+            .max(1);
 
         parallel_runner.run_ordered(render_steps.len(), Some(max_threads), &|i| {
             match &render_steps[i] {
