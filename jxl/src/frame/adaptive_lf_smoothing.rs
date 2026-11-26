@@ -3,13 +3,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+use jxl_simd::{F32SimdVec, ScalarDescriptor, SimdDescriptor, simd_function};
 use num_traits::abs;
 
 use crate::api::JxlParallelRunner;
 use crate::error::Result;
 use crate::headers::frame_header::FrameHeader;
-use crate::image::Image;
-use crate::render::buffer_splitter::OutputChannelSplitter;
+use crate::image::{Image, Rect};
+use crate::render::buffer_splitter::{OutputChannelRef, OutputChannelSplitter};
 
 #[allow(clippy::excessive_precision)]
 const W_SIDE: f32 = 0.20345139757231578;
@@ -19,7 +20,7 @@ const W_CENTER: f32 = 1.0 - 4.0 * (W_SIDE + W_CORNER);
 
 #[allow(clippy::too_many_arguments)]
 fn compute_pixel_channel(
-    dc_factor: f32,
+    inv_dc_factor: f32,
     gap: f32,
     x_left: usize,
     x_center: usize,
@@ -40,10 +41,153 @@ fn compute_pixel_channel(
     let corner = tl + tr + bl + br;
     let side = ml + mr + tc + bc;
     let sm = corner * W_CORNER + side * W_SIDE + mc * W_CENTER;
-    (mc, sm, gap.max(abs((mc - sm) / dc_factor)))
+    (mc, sm, gap.max(abs((mc - sm) * inv_dc_factor)))
 }
 
-// TODO(veluca): consider SIMDfying this.
+#[inline(always)]
+fn smooth_row_444<D: SimdDescriptor>(
+    d: D,
+    in_rows: [[&[f32]; 3]; 3],
+    out: &mut [&mut [f32]; 3],
+    inv_dc: [f32; 3],
+) -> usize {
+    let w = D::F32Vec::LEN;
+    let num_chunks = out[0].len() / w;
+    if num_chunks == 0 {
+        return 0;
+    }
+    let done = num_chunks * w;
+    let in_rows = in_rows.map(|ch| ch.map(|row| &row[..done + 2]));
+    let [o0, o1, o2] = out;
+    let out = [&mut o0[..done], &mut o1[..done], &mut o2[..done]];
+
+    let w_corner = D::F32Vec::splat(d, W_CORNER);
+    let w_side = D::F32Vec::splat(d, W_SIDE);
+    let w_center = D::F32Vec::splat(d, W_CENTER);
+    let init_gap = D::F32Vec::splat(d, 0.5);
+    let v3 = D::F32Vec::splat(d, 3.0);
+    let v4 = D::F32Vec::splat(d, 4.0);
+    let v0 = D::F32Vec::zero(d);
+    let inv = inv_dc.map(|v| D::F32Vec::splat(d, v));
+
+    for chunk in 0..num_chunks {
+        let x = chunk * w;
+        let mut gap = init_gap;
+        let mut mc = [v0; 3];
+        let mut sm = [v0; 3];
+        for c in 0..3 {
+            let [top, mid, bot] = in_rows[c].map(|row| &row[x..x + w + 2]);
+            let tl = D::F32Vec::load(d, top);
+            let tc = D::F32Vec::load(d, &top[1..]);
+            let tr = D::F32Vec::load(d, &top[2..]);
+            let ml = D::F32Vec::load(d, mid);
+            let c_mc = D::F32Vec::load(d, &mid[1..]);
+            let mr = D::F32Vec::load(d, &mid[2..]);
+            let bl = D::F32Vec::load(d, bot);
+            let bc = D::F32Vec::load(d, &bot[1..]);
+            let br = D::F32Vec::load(d, &bot[2..]);
+            let corner = (tl + tr) + (bl + br);
+            let side = (ml + mr) + (tc + bc);
+            let c_sm = corner.mul_add(w_corner, side.mul_add(w_side, c_mc * w_center));
+            mc[c] = c_mc;
+            sm[c] = c_sm;
+            gap = gap.max((c_mc - c_sm).abs() * inv[c]);
+        }
+        let factor = v4.neg_mul_add(gap, v3).max(v0);
+        for c in 0..3 {
+            (sm[c] - mc[c])
+                .mul_add(factor, mc[c])
+                .store(&mut out[c][x..x + w]);
+        }
+    }
+    done
+}
+
+fn smooth_row_444_scalar_tail(
+    in_rows: [[&[f32]; 3]; 3],
+    out: &mut [&mut [f32]; 3],
+    inv_dc: [f32; 3],
+) {
+    smooth_row_444(ScalarDescriptor::new().unwrap(), in_rows, out, inv_dc);
+}
+
+simd_function!(
+    adaptive_lf_smooth_group_444_simd,
+    d: D,
+    fn adaptive_lf_smooth_group_444_impl(
+        lf_image: &[Image<f32>; 3],
+        r: Rect,
+        inv_dc: [f32; 3],
+        out_refs: &mut [OutputChannelRef<'_, '_>; 3],
+    ) {
+        if r.size.0 == 0 {
+            return;
+        }
+        let (xsize, ysize) = lf_image[0].size();
+        let has_left_edge = r.origin.0 == 0;
+        let has_right_edge = r.origin.0 + r.size.0 == xsize;
+        let lx_start = usize::from(has_left_edge);
+        let lx_end = r.size.0 - usize::from(has_right_edge);
+        let gx_start = r.origin.0 + lx_start;
+        let n = lx_end.saturating_sub(lx_start);
+
+        for ly in 0..r.size.1 {
+            let gy = r.origin.1 + ly;
+            let [out0, out1, out2] = out_refs;
+            let rows = [
+                out0.typed_row_mut::<f32>(ly),
+                out1.typed_row_mut::<f32>(ly),
+                out2.typed_row_mut::<f32>(ly),
+            ];
+
+            if gy == 0 || gy == ysize - 1 {
+                for c in 0..3 {
+                    rows[c][..r.size.0]
+                        .copy_from_slice(&lf_image[c].row(gy)[r.origin.0..r.origin.0 + r.size.0]);
+                }
+                continue;
+            }
+
+            if has_left_edge {
+                for c in 0..3 {
+                    rows[c][0] = lf_image[c].row(gy)[0];
+                }
+            }
+            if has_right_edge {
+                let last_lx = r.size.0 - 1;
+                for c in 0..3 {
+                    rows[c][last_lx] = lf_image[c].row(gy)[xsize - 1];
+                }
+            }
+
+            if n > 0 {
+                let x0 = gx_start - 1;
+                let x1 = gx_start + n + 1;
+                let in_rows = std::array::from_fn(|c| {
+                    [
+                        &lf_image[c].row(gy - 1)[x0..x1],
+                        &lf_image[c].row(gy)[x0..x1],
+                        &lf_image[c].row(gy + 1)[x0..x1],
+                    ]
+                });
+                let [r0, r1, r2] = rows;
+                let mut out = [
+                    &mut r0[lx_start..lx_end],
+                    &mut r1[lx_start..lx_end],
+                    &mut r2[lx_start..lx_end],
+                ];
+                let done = smooth_row_444(d, in_rows, &mut out, inv_dc);
+                if D::F32Vec::LEN > 1 && done < n {
+                    let tail_in = in_rows.map(|ch| ch.map(|row| &row[done..]));
+                    let [o0, o1, o2] = out;
+                    let mut tail_out = [&mut o0[done..], &mut o1[done..], &mut o2[done..]];
+                    smooth_row_444_scalar_tail(tail_in, &mut tail_out, inv_dc);
+                }
+            }
+        }
+    }
+);
+
 pub fn adaptive_lf_smoothing(
     lf_factors: [f32; 3],
     frame_header: &FrameHeader,
@@ -54,6 +198,7 @@ pub fn adaptive_lf_smoothing(
     if ysize <= 2 || xsize <= 2 {
         return Ok(());
     }
+    let inv_dc = lf_factors.map(|f| 1.0 / f);
     let mut smoothed0 = Image::<f32>::new((xsize, ysize))?;
     let mut smoothed1 = Image::<f32>::new((xsize, ysize))?;
     let mut smoothed2 = Image::<f32>::new((xsize, ysize))?;
@@ -66,70 +211,19 @@ pub fn adaptive_lf_smoothing(
 
     parallel_runner.run_ordered(num_lf_groups, None, &|g| {
         let r = frame_header.lf_group_rect(g);
-        let mut out_ref_0 = splitter0.borrow_typed_rect::<f32>(r);
-        let mut out_ref_1 = splitter1.borrow_typed_rect::<f32>(r);
-        let mut out_ref_2 = splitter2.borrow_typed_rect::<f32>(r);
+        let mut out_refs = [
+            splitter0.borrow_typed_rect::<f32>(r),
+            splitter1.borrow_typed_rect::<f32>(r),
+            splitter2.borrow_typed_rect::<f32>(r),
+        ];
 
         if frame_header.is444() {
-            for ly in 0..r.size.1 {
-                let gy = r.origin.1 + ly;
-                let row_0 = out_ref_0.typed_row_mut::<f32>(ly);
-                let row_1 = out_ref_1.typed_row_mut::<f32>(ly);
-                let row_2 = out_ref_2.typed_row_mut::<f32>(ly);
-
-                for lx in 0..r.size.0 {
-                    let gx = r.origin.0 + lx;
-
-                    if gy == 0 || gy == ysize - 1 || gx == 0 || gx == xsize - 1 {
-                        row_0[lx] = lf_image[0].row(gy)[gx];
-                        row_1[lx] = lf_image[1].row(gy)[gx];
-                        row_2[lx] = lf_image[2].row(gy)[gx];
-                        continue;
-                    }
-
-                    let gap = 0.5;
-                    let (mc_x, sm_x, gap) = compute_pixel_channel(
-                        lf_factors[0],
-                        gap,
-                        gx - 1,
-                        gx,
-                        gx + 1,
-                        lf_image[0].row(gy - 1),
-                        lf_image[0].row(gy),
-                        lf_image[0].row(gy + 1),
-                    );
-                    let (mc_y, sm_y, gap) = compute_pixel_channel(
-                        lf_factors[1],
-                        gap,
-                        gx - 1,
-                        gx,
-                        gx + 1,
-                        lf_image[1].row(gy - 1),
-                        lf_image[1].row(gy),
-                        lf_image[1].row(gy + 1),
-                    );
-                    let (mc_b, sm_b, gap) = compute_pixel_channel(
-                        lf_factors[2],
-                        gap,
-                        gx - 1,
-                        gx,
-                        gx + 1,
-                        lf_image[2].row(gy - 1),
-                        lf_image[2].row(gy),
-                        lf_image[2].row(gy + 1),
-                    );
-                    let factor = (3.0 - 4.0 * gap).max(0.0);
-                    row_0[lx] = (sm_x - mc_x) * factor + mc_x;
-                    row_1[lx] = (sm_y - mc_y) * factor + mc_y;
-                    row_2[lx] = (sm_b - mc_b) * factor + mc_b;
-                }
-            }
+            adaptive_lf_smooth_group_444_simd(lf_image, r, inv_dc, &mut out_refs);
         } else {
             let group_dim = frame_header.group_dim();
             let lf_dims = frame_header.size_lf_groups();
             let gx_group = g % lf_dims.0;
             let gy_group = g / lf_dims.0;
-            let mut out_refs = [out_ref_0, out_ref_1, out_ref_2];
 
             for (c, out_ref) in out_refs.iter_mut().enumerate() {
                 let hs = frame_header.hshift(c);
@@ -176,14 +270,7 @@ pub fn adaptive_lf_smoothing(
                         let x_right = to_storage_x(log_x + 1);
 
                         let (mc, sm, gap) = compute_pixel_channel(
-                            lf_factors[c],
-                            0.5,
-                            x_left,
-                            phys_x,
-                            x_right,
-                            row_top,
-                            row,
-                            row_bottom,
+                            inv_dc[c], 0.5, x_left, phys_x, x_right, row_top, row, row_bottom,
                         );
                         let factor = (3.0 - 4.0 * gap).max(0.0);
                         *out_val = (sm - mc) * factor + mc;
