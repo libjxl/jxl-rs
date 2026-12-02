@@ -34,7 +34,7 @@ pub struct JxlDecoderOptions {
     /// When true, uses higher precision at the cost of performance.
     ///
     /// This affects multiple decoder decisions including spline rendering precision
-    /// and potentially intermediate buffer storage (e.g., using f32 vs f16).
+    /// and intermediate buffer storage (e.g., using f32 vs f16).
     pub high_precision: bool,
     /// Controls how alpha premultiplication is handled for output color channels.
     /// Default: [`AlphaMode::AsIs`].
