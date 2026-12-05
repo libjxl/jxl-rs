@@ -62,6 +62,10 @@ pub struct VisibleFrameSeekTarget {
 /// Internal buffers and scratch allocations are retained across frames and across calls to
 /// [`Self::reset`] so that they can be reused without reallocating. To release this memory,
 /// drop the `JxlDecoder`.
+///
+/// If [`Self::process`] or [`Self::flush_pixels`] returns an `Err`, the decoder is left in an
+/// unspecified state and must be [`Self::reset`] or dropped before further use; continuing to use
+/// an errored decoder may return errors or panic.
 pub struct JxlDecoder {
     options: JxlDecoderOptions,
     box_parser: BoxParser,
@@ -369,6 +373,9 @@ impl JxlDecoder {
     /// Note: the data in `buffers` should have alignment that is compatible with the requested
     /// pixel format (2-byte or 4-byte row alignment for u16/f16 and f32 respectively) for
     /// optimal performance.
+    ///
+    /// If this returns an `Err`, the caller must call [`Self::reset`] or drop the decoder before
+    /// calling decoding methods again.
     #[inline(never)]
     pub fn process(
         &mut self,
@@ -390,6 +397,9 @@ impl JxlDecoder {
     /// `flush_pixels`; returns `false` if no new rendering has happened.
     ///
     /// See [`Self::process`] for alignment requirements on `buffers`.
+    ///
+    /// If this returns an `Err`, the caller must call [`Self::reset`] or drop the decoder before
+    /// calling decoding methods again.
     pub fn flush_pixels(
         &mut self,
         buffers: &mut [JxlOutputBuffer],
