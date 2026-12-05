@@ -203,9 +203,13 @@ pub fn fuzz_decode(data: &[u8], config: FuzzConfig) -> Result<Vec<Vec<Image<f32>
                 if config.flush_intermediate
                     && let Some(ref mut bufs) = bufs
                 {
-                    let _ = decoder.flush_pixels(bufs, runner_opt.as_deref_mut());
+                    decoder
+                        .flush_pixels(bufs, runner_opt.as_deref_mut())
+                        .map_err(|_| ())?;
                     if rng.as_mut().is_some_and(|r| r.random_range(0..7) == 0) {
-                        let _ = decoder.flush_pixels(bufs, runner_opt.as_deref_mut());
+                        decoder
+                            .flush_pixels(bufs, runner_opt.as_deref_mut())
+                            .map_err(|_| ())?;
                     }
                 }
                 if remaining_input.is_empty() || (all_provided && consumed == 0) {
