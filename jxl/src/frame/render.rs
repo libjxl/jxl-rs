@@ -985,8 +985,8 @@ impl Frame {
                 decoder_state.reference_frames.clone(),
                 output_shift as usize,
             )?);
-            // TODO(veluca): we might not need to add an extend stage if the image size is
-            // compatible with the frame size.
+        }
+        if frame_header.needs_extend(decoder_state.file_header.codestream_image_size()) {
             pipeline = pipeline.add_extend_stage(ExtendToImageDimensionsStage::new(
                 frame_header,
                 &decoder_state.file_header,
@@ -1010,6 +1010,10 @@ impl Frame {
             }
         }
 
+        if !frame_header.is_visible() {
+            return pipeline.build();
+        }
+
         if decoder_state.render_spotcolors {
             for (i, info) in decoder_state
                 .file_header
@@ -1025,117 +1029,115 @@ impl Frame {
             }
         }
 
-        if frame_header.is_visible() {
-            let color_space = decoder_state
-                .file_header
-                .image_metadata
-                .color_encoding
-                .color_space;
-            let num_color_channels = if color_space == ColorSpace::Gray {
-                1
-            } else {
-                3
-            };
-            let alpha_channel_info = decoder_state
+        let color_space = decoder_state
+            .file_header
+            .image_metadata
+            .color_encoding
+            .color_space;
+        let num_color_channels = if color_space == ColorSpace::Gray {
+            1
+        } else {
+            3
+        };
+        let alpha_channel_info = decoder_state
+            .file_header
+            .image_metadata
+            .extra_channel_info
+            .iter()
+            .enumerate()
+            .find(|x| x.1.ec_type == ExtraChannel::Alpha);
+        let alpha_extra_channel = alpha_channel_info.map(|x| x.0 + 3);
+        let alpha_in_color = if pixel_format.color_type.has_alpha() {
+            alpha_extra_channel
+        } else {
+            None
+        };
+        let source_alpha_associated =
+            alpha_channel_info.is_some_and(|(_, info)| info.alpha_associated());
+        if pixel_format.color_type.is_grayscale() && num_color_channels == 3 {
+            return Err(Error::NotGrayscale);
+        }
+        let fill_opaque_alpha = pixel_format.color_type.has_alpha() && alpha_in_color.is_none();
+
+        let should_premultiply = decoder_state.alpha_mode == AlphaMode::Premultiplied
+            && alpha_extra_channel.is_some()
+            && !source_alpha_associated;
+        let should_unpremultiply = decoder_state.alpha_mode == AlphaMode::Unpremultiplied
+            && alpha_extra_channel.is_some()
+            && source_alpha_associated;
+
+        // For CMYK output, interleave the Black extra channel as the
+        // fourth channel. This requires a color image with a Black extra
+        // channel.
+        let black_in_color = if pixel_format.color_type == JxlColorType::Cmyk {
+            let black_channel = decoder_state
                 .file_header
                 .image_metadata
                 .extra_channel_info
                 .iter()
-                .enumerate()
-                .find(|x| x.1.ec_type == ExtraChannel::Alpha);
-            let alpha_extra_channel = alpha_channel_info.map(|x| x.0 + 3);
-            let alpha_in_color = if pixel_format.color_type.has_alpha() {
-                alpha_extra_channel
-            } else {
-                None
-            };
-            let source_alpha_associated =
-                alpha_channel_info.is_some_and(|(_, info)| info.alpha_associated());
-            if pixel_format.color_type.is_grayscale() && num_color_channels == 3 {
-                return Err(Error::NotGrayscale);
+                .position(|info| info.ec_type == ExtraChannel::Black);
+            match (num_color_channels, black_channel) {
+                (3, Some(index)) => Some(index + 3),
+                _ => return Err(Error::NotCmyk),
             }
-            let fill_opaque_alpha = pixel_format.color_type.has_alpha() && alpha_in_color.is_none();
-
-            let should_premultiply = decoder_state.alpha_mode == AlphaMode::Premultiplied
-                && alpha_extra_channel.is_some()
-                && !source_alpha_associated;
-            let should_unpremultiply = decoder_state.alpha_mode == AlphaMode::Unpremultiplied
-                && alpha_extra_channel.is_some()
-                && source_alpha_associated;
-
-            // For CMYK output, interleave the Black extra channel as the
-            // fourth channel. This requires a color image with a Black extra
-            // channel.
-            let black_in_color = if pixel_format.color_type == JxlColorType::Cmyk {
-                let black_channel = decoder_state
-                    .file_header
-                    .image_metadata
-                    .extra_channel_info
-                    .iter()
-                    .position(|info| info.ec_type == ExtraChannel::Black);
-                match (num_color_channels, black_channel) {
-                    (3, Some(index)) => Some(index + 3),
-                    _ => return Err(Error::NotCmyk),
-                }
-            } else {
-                None
-            };
-            let cmyk_channels;
-            let color_source_channels: &[usize] = if let Some(black) = black_in_color {
-                cmyk_channels = [0, 1, 2, black];
-                &cmyk_channels
-            } else {
-                match (pixel_format.color_type.is_grayscale(), alpha_in_color) {
-                    (true, None) => &[0],
-                    (true, Some(c)) => &[0, c],
-                    (false, None) => &[0, 1, 2],
-                    (false, Some(c)) => &[0, 1, 2, c],
-                }
-            };
-            if let Some(df) = &pixel_format.color_data_format {
-                if (should_premultiply || should_unpremultiply)
-                    && let Some(alpha_channel) = alpha_extra_channel
-                {
-                    let num_output_color_channels = if pixel_format.color_type.is_grayscale() {
-                        1
-                    } else {
-                        3
-                    };
-                    pipeline = pipeline.add_inplace_stage(PremultiplyAlphaStage::new(
-                        0,
-                        num_output_color_channels,
-                        alpha_channel,
-                        should_unpremultiply,
-                    ));
-                }
-                pipeline = pipeline.add_save_stage(
-                    color_source_channels,
-                    output_orientation,
+        } else {
+            None
+        };
+        let cmyk_channels;
+        let color_source_channels: &[usize] = if let Some(black) = black_in_color {
+            cmyk_channels = [0, 1, 2, black];
+            &cmyk_channels
+        } else {
+            match (pixel_format.color_type.is_grayscale(), alpha_in_color) {
+                (true, None) => &[0],
+                (true, Some(c)) => &[0, c],
+                (false, None) => &[0, 1, 2],
+                (false, Some(c)) => &[0, 1, 2, c],
+            }
+        };
+        if let Some(df) = &pixel_format.color_data_format {
+            if (should_premultiply || should_unpremultiply)
+                && let Some(alpha_channel) = alpha_extra_channel
+            {
+                let num_output_color_channels = if pixel_format.color_type.is_grayscale() {
+                    1
+                } else {
+                    3
+                };
+                pipeline = pipeline.add_inplace_stage(PremultiplyAlphaStage::new(
                     0,
-                    pixel_format.color_type,
+                    num_output_color_channels,
+                    alpha_channel,
+                    should_unpremultiply,
+                ));
+            }
+            pipeline = pipeline.add_save_stage(
+                color_source_channels,
+                output_orientation,
+                0,
+                pixel_format.color_type,
+                *df,
+                fill_opaque_alpha,
+                Some(decoder_state.output_viewport),
+            );
+        }
+        let mut save_idx = if pixel_format.color_data_format.is_some() {
+            1
+        } else {
+            0
+        };
+        for (i, df) in pixel_format.extra_channel_format.iter().enumerate() {
+            if let Some(df) = df {
+                pipeline = pipeline.add_save_stage(
+                    &[3 + i],
+                    output_orientation,
+                    save_idx,
+                    JxlColorType::Grayscale,
                     *df,
-                    fill_opaque_alpha,
+                    false,
                     Some(decoder_state.output_viewport),
                 );
-            }
-            let mut save_idx = if pixel_format.color_data_format.is_some() {
-                1
-            } else {
-                0
-            };
-            for (i, df) in pixel_format.extra_channel_format.iter().enumerate() {
-                if let Some(df) = df {
-                    pipeline = pipeline.add_save_stage(
-                        &[3 + i],
-                        output_orientation,
-                        save_idx,
-                        JxlColorType::Grayscale,
-                        *df,
-                        false,
-                        Some(decoder_state.output_viewport),
-                    );
-                    save_idx += 1;
-                }
+                save_idx += 1;
             }
         }
         pipeline.build()
