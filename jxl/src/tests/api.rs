@@ -1829,8 +1829,13 @@ fn test_decoder_reset() {
                         bufs = None;
                     }
                     Ok(Event::NeedMoreInput { .. }) => {
-                        if do_flush && let Some(ref mut b) = bufs {
-                            let _ = decoder.flush_pixels(&mut as_output_buffers(b), None);
+                        if do_flush
+                            && let Some(ref mut b) = bufs
+                            && decoder
+                                .flush_pixels(&mut as_output_buffers(b), None)
+                                .is_err()
+                        {
+                            break;
                         }
                         if remaining.is_empty() {
                             break;
