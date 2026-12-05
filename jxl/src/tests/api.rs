@@ -7,7 +7,8 @@ use std::path::Path;
 
 use crate::api::{
     AlphaMode, Event, JxlAuxBoxType, JxlBytesNeeded, JxlColorType, JxlDataFormat, JxlDecoder,
-    JxlDecoderOptions, JxlPixelFormat, JxlProgressiveStatus, JxlTransferFunction, VisibleFrameInfo,
+    JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, JxlProgressiveStatus, JxlTransferFunction,
+    VisibleFrameInfo,
 };
 use crate::error::Error;
 use crate::image::{Image, ImageDataType};
@@ -2146,4 +2147,29 @@ fn test_fuzzer_partial_render_resends_noise() {
             ..Default::default()
         },
     );
+}
+
+#[test]
+fn test_cropped_reference_only_post_ct_flush() {
+    let data: &[u8] = include_bytes!("../../tests/testdata/cropped_reference_only_post_ct.jxl");
+    for use_simple_pipeline in [false, true] {
+        let mut input = data;
+        let mut options = JxlDecoderOptions::default();
+        options.test_options.use_simple_pipeline = use_simple_pipeline;
+        let mut dec = JxlDecoder::new(options);
+        assert_eq!(
+            dec.process(&mut input, None, None).unwrap(),
+            Event::BasicInfo
+        );
+
+        let mut raw = vec![0u8; 64 * 64 * 3 * 4]; // 64x64 RGB f32
+        let mut bufs = [JxlOutputBuffer::new(&mut raw, 64, 64 * 3 * 4)];
+        assert!(matches!(
+            dec.process(&mut input, Some(&mut bufs), None),
+            Ok(Event::NeedMoreInput { .. })
+        ));
+
+        assert!(!dec.flush_pixels(&mut bufs, None).unwrap());
+        assert!(!dec.flush_pixels(&mut bufs, None).unwrap());
+    }
 }

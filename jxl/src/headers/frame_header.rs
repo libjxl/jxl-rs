@@ -588,6 +588,10 @@ impl FrameHeader {
         self.have_crop || !replace_all
     }
 
+    pub fn needs_extend(&self, image_size: (usize, usize)) -> bool {
+        self.have_crop && (self.x0 != 0 || self.y0 != 0 || self.size_upsampled() != image_size)
+    }
+
     pub fn needs_full_resolution_save(&self) -> bool {
         self.frame_type == FrameType::LFFrame || (self.can_be_referenced && self.save_before_ct)
     }
