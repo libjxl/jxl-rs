@@ -8,6 +8,7 @@
 #![allow(clippy::erasing_op)]
 #![allow(clippy::identity_op)]
 use jxl_simd::{F32SimdVec, SimdDescriptor};
+use plane_buffer::{ImageRectMut, Rect};
 
 use crate::*;
 
@@ -356,6 +357,27 @@ pub(super) fn do_idct_16<D: SimdDescriptor>(
 
 #[allow(clippy::excessive_precision)]
 #[inline(always)]
+pub(super) fn do_idct_16_to_out<D: SimdDescriptor>(
+    d: D,
+    data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray],
+    stride: usize,
+    out: &mut ImageRectMut<f32>,
+    out_col: usize,
+) {
+    assert!(data.len() > 15 * stride);
+    let mut out = out.rect(Rect {
+        origin: (out_col, 0),
+        size: (D::F32Vec::LEN, 16),
+    });
+    split_idct_16!(
+        d,
+        |i| D::F32Vec::load_array(d, &data[i * stride]),
+        |i, v| v.store(out.row(i))
+    );
+}
+
+#[allow(clippy::excessive_precision)]
+#[inline(always)]
 pub(super) fn do_idct_16_rowblock<D: SimdDescriptor>(
     d: D,
     data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray],
@@ -375,17 +397,23 @@ pub(super) fn do_idct_16_rowblock<D: SimdDescriptor>(
 
 #[allow(clippy::excessive_precision)]
 #[inline(always)]
-pub(super) fn do_idct_16_trh<D: SimdDescriptor>(
+pub(super) fn do_idct_16_trh_to_out<D: SimdDescriptor>(
     d: D,
-    data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray],
+    data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray],
+    out: &mut ImageRectMut<f32>,
+    out_col: usize,
 ) {
     let row_stride = 8 / D::F32Vec::LEN;
     assert!(data.len() > 15 * row_stride);
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
+    let mut out = out.rect(Rect {
+        origin: (out_col, 0),
+        size: (D::F32Vec::LEN, 16),
+    });
     const INDICES: [usize; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
     split_idct_16!(
         d,
         |i| D::F32Vec::load_array(d, &data[row_stride * INDICES[i]]),
-        |i, v| v.store_array(&mut data[row_stride * i])
+        |i, v| v.store(out.row(i))
     );
 }

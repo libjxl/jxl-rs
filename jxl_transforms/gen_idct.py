@@ -28,6 +28,8 @@ print("#![allow(clippy::erasing_op)]")
 print("#![allow(clippy::identity_op)]")
 
 print("use jxl_simd::{F32SimdVec, SimdDescriptor};")
+if n >= 8:
+    print("use plane_buffer::{ImageRectMut, Rect};")
 print()
 print("use crate::*;")
 
@@ -310,6 +312,30 @@ else:
 
 print("}")
 
+if n >= 8:
+    print()
+    if n >= 16:
+        print("#[allow(clippy::excessive_precision)]")
+    print("#[inline(always)]")
+    print(
+        "pub(super) fn do_idct_%d_to_out<D: SimdDescriptor>(d: D, data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray], stride: usize, out: &mut ImageRectMut<f32>, out_col: usize) {"
+        % n
+    )
+    print("assert!(data.len() > %d * stride);" % (n - 1))
+    print("let mut out = out.rect(Rect { origin: (out_col, 0), size: (D::F32Vec::LEN, %d) });" % n)
+    if n >= 16:
+        print(
+            "    split_idct_%d!(d, |i| D::F32Vec::load_array(d, &data[i * stride]), |i, v| v.store(out.row(i)));"
+            % n
+        )
+    else:
+        for i in range(n):
+            print("let mut v%d = D::F32Vec::load_array(d, &data[%d*stride]);" % (i, i))
+        call_idct(list(range(n)))
+        for i in range(n):
+            print("v%d.store(out.row(%d));" % (i, i))
+    print("}")
+
 # IDCT on one row of KxK blocks, where K is the vector length.
 print()
 if n >= 16:
@@ -347,55 +373,64 @@ else:
 print("}")
 
 
-# n-IDCT + partial transpose of a n x (n/2) matrix
-if n >= 8:
-    print()
-    if n >= 16:
-        print("#[allow(clippy::excessive_precision)]")
-    print("#[inline(always)]")
-    print(
-        "pub(super) fn do_idct_%d_trh<D: SimdDescriptor>(d: D, data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray]) {"
-        % n
-    )
-
-    print("let row_stride = %d / D::F32Vec::LEN;" % (n // 2))
-    print("assert!(data.len() > %d * row_stride);" % (n - 1))
-    print("const { assert!(%dusize.is_multiple_of(D::F32Vec::LEN)) };" % (n // 2))
-
+# n-IDCT + partial transpose of a n x (n/2) matrix:
+# - n == 8 is used in-place (for 8x4)
+# - n in (16, 32) are used direct-to-out (for 16x8, 32x16)
+if n in (8, 16, 32):
     indices = forward_even_odd(list(range(n)))
-
-    if n >= 16:
-        print("    const INDICES: [usize; %d] = [%s];" % (n, ", ".join(str(x) for x in indices)))
+    if n == 8:
+        print()
+        print("#[inline(always)]")
         print(
-            "    split_idct_%d!(d, |i| D::F32Vec::load_array(d, &data[row_stride * INDICES[i]]), |i, v| v.store_array(&mut data[row_stride * i]));"
-            % n
+            "pub(super) fn do_idct_8_trh<D: SimdDescriptor>(d: D, data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray]) {"
         )
-    else:
-        for i in range(n):
+        print("let row_stride = 4 / D::F32Vec::LEN;")
+        print("assert!(data.len() > 7 * row_stride);")
+        print("const { assert!(4usize.is_multiple_of(D::F32Vec::LEN)) };")
+        for i in range(8):
             print(
                 "let mut v%d = D::F32Vec::load_array(d, &data[row_stride*%d]);"
                 % (i, indices[i])
             )
-
-        call_idct(list(range(n)))
-
-        for i in range(n):
+        call_idct(list(range(8)))
+        for i in range(8):
             print("v%d.store_array(&mut data[row_stride*%d]);" % (i, i))
+        print("}")
+    else:
+        print()
+        print("#[allow(clippy::excessive_precision)]")
+        print("#[inline(always)]")
+        print(
+            "pub(super) fn do_idct_%d_trh_to_out<D: SimdDescriptor>(d: D, data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray], out: &mut ImageRectMut<f32>, out_col: usize) {"
+            % n
+        )
+        print("let row_stride = %d / D::F32Vec::LEN;" % (n // 2))
+        print("assert!(data.len() > %d * row_stride);" % (n - 1))
+        print("const { assert!(%dusize.is_multiple_of(D::F32Vec::LEN)) };" % (n // 2))
+        print(
+            "let mut out = out.rect(Rect { origin: (out_col, 0), size: (D::F32Vec::LEN, %d) });"
+            % n
+        )
+        print("const INDICES: [usize; %d] = [%s];" % (n, ", ".join(str(x) for x in indices)))
+        print(
+            "split_idct_%d!(d, |i| D::F32Vec::load_array(d, &data[row_stride * INDICES[i]]), |i, v| v.store(out.row(i)));"
+            % n
+        )
+        print("}")
 
-    print("}")
-
-# 32-IDCT + partial transpose of a 32x8 matrix
+# 32-IDCT + partial transpose of a 32x8 matrix (direct-to-out only)
 if n == 32:
     print()
     print("#[allow(clippy::excessive_precision)]")
     print("#[inline(always)]")
     print(
-        "pub(super) fn do_idct_32_trq<D: SimdDescriptor>(d: D, data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray]) {"
+        "pub(super) fn do_idct_32_trq_to_out<D: SimdDescriptor>(d: D, data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray], out: &mut ImageRectMut<f32>, out_col: usize) {"
     )
 
     print("let row_stride = 8 / D::F32Vec::LEN;")
     print("assert!(data.len() > 31 * row_stride);")
     print("const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };")
+    print("let mut out = out.rect(Rect { origin: (out_col, 0), size: (D::F32Vec::LEN, 32) });")
 
     indices = [
         0, 4, 8, 12, 16, 20, 24, 28,
@@ -404,9 +439,9 @@ if n == 32:
         3, 7, 11, 15, 19, 23, 27, 31,
     ]
 
-    print("    const INDICES: [usize; 32] = [%s];" % ", ".join(str(x) for x in indices))
+    print("const INDICES: [usize; 32] = [%s];" % ", ".join(str(x) for x in indices))
     print(
-        "    split_idct_32!(d, |i| D::F32Vec::load_array(d, &data[row_stride * INDICES[i]]), |i, v| v.store_array(&mut data[row_stride * i]));"
+        "split_idct_32!(d, |i| D::F32Vec::load_array(d, &data[row_stride * INDICES[i]]), |i, v| v.store(out.row(i)));"
     )
 
     print("}")

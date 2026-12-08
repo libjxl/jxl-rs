@@ -13,6 +13,7 @@ rust-version.workspace = true
 
 [dependencies]
 jxl_simd = { path = "../jxl_simd", version = "=0.8.0" }
+plane-buffer = { path = "../plane-buffer", version = "=0.8.0" }
 
 [dev-dependencies]
 test-log = "0.2.14"

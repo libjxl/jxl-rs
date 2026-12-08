@@ -49,6 +49,9 @@ For the IDCT:
   Radix-4 hybrid (`N -> 4 * N/4`: Perera-Liu on the even half fused with
   Split-Radix DCT-IV on the odd half), reducing both FMA count and scratch
   memory passes while calling `idct_16_array` / `idct_32_array` at the leaves.
+- 2D IDCTs (`>= 8x8`) write the final column-IDCT pass straight into the
+  destination `plane_buffer::ImageRectMut<f32>`, avoiding a separate block-copy
+  pass.
 
 ## 2d transforms
 The code is written to minimize transposition cost while still ensuring we load

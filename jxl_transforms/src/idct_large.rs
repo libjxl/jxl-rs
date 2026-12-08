@@ -12,6 +12,7 @@ use std::any::Any;
 use std::f32::consts::SQRT_2;
 
 use jxl_simd::{F32SimdVec, SimdDescriptor};
+use plane_buffer::{ImageRectMut, Rect};
 
 use crate::{idct_16_array, idct_32_array};
 
@@ -365,6 +366,49 @@ fn do_idct<D: SimdDescriptor>(
 }
 
 #[inline(always)]
+fn do_idct_to_out<D: SimdDescriptor>(
+    d: D,
+    data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray],
+    stride: usize,
+    storage: &mut [D::F32Vec],
+    scratch: &mut [D::F32Vec],
+    out: &mut ImageRectMut<f32>,
+    out_col: usize,
+) {
+    let n = storage.len();
+    assert!(stride > 0);
+    let end = (n - 1) * stride + 1;
+    assert!(end <= data.len());
+    let data = &data[..end];
+    let mut col = out.rect(Rect {
+        origin: (out_col, 0),
+        size: (D::F32Vec::LEN, n),
+    });
+
+    if n == 32 {
+        let buf: &mut [D::F32Vec; 32] = storage.try_into().unwrap();
+        for (row, dst) in data.chunks(stride).zip(buf.iter_mut()) {
+            *dst = D::F32Vec::load_array(d, &row[0]);
+        }
+        idct_32_in_place(d, buf);
+        for (i, &src) in buf.iter().enumerate() {
+            src.store(col.row(i));
+        }
+        return;
+    }
+
+    let mut rows = data.chunks(stride);
+    radix4_load_and_quarters(
+        d,
+        n,
+        |_| D::F32Vec::load_array(d, &rows.next().unwrap()[0]),
+        storage,
+        scratch,
+    );
+    radix4_combine(d, n, scratch, |i, y| y.store(col.row(i)));
+}
+
+#[inline(always)]
 fn do_idct_rowblock<D: SimdDescriptor>(
     d: D,
     data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray],
@@ -391,18 +435,20 @@ fn do_idct_rowblock<D: SimdDescriptor>(
 }
 
 #[inline(always)]
-fn do_idct_trh<D: SimdDescriptor>(
+fn do_idct_trh_to_out<D: SimdDescriptor>(
     d: D,
-    data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray],
+    data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray],
     storage: &mut [D::F32Vec],
     scratch: &mut [D::F32Vec],
+    out: &mut ImageRectMut<f32>,
+    out_col: usize,
 ) {
     let n = storage.len();
     assert!(n.is_power_of_two() && n.is_multiple_of(2 * D::F32Vec::LEN));
     let row_stride = n / (2 * D::F32Vec::LEN);
     let end = (n - 1) * row_stride + 1;
     assert!(end <= data.len());
-    let data = &mut data[..end];
+    let data = &data[..end];
     let half = n / 2;
     let mask = n - 1;
 
@@ -418,7 +464,11 @@ fn do_idct_trh<D: SimdDescriptor>(
         storage,
         scratch,
     );
-    radix4_store_strided(d, n, scratch, data, row_stride);
+    let mut col = out.rect(Rect {
+        origin: (out_col, 0),
+        size: (D::F32Vec::LEN, n),
+    });
+    radix4_combine(d, n, scratch, |i, y| y.store(col.row(i)));
 }
 
 #[inline(always)]
@@ -437,7 +487,12 @@ fn idct2d_square<D: SimdDescriptor, const OUTLINE_1D: bool>(
     n: usize,
     storage: &mut [D::F32Vec],
     scratch: &mut [D::F32Vec],
+    out: &mut ImageRectMut<f32>,
 ) {
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (n, n),
+    });
     let data = D::F32Vec::make_array_slice_mut(data);
     let chunks = n / D::F32Vec::LEN;
     // Step 1: do column-DCTs on the first K columns.
@@ -462,11 +517,22 @@ fn idct2d_square<D: SimdDescriptor, const OUTLINE_1D: bool>(
         maybe_call::<D, OUTLINE_1D>(
             d,
             #[inline(always)]
-            |d| do_idct(d, &mut data[i..], chunks, &mut storage[..n], scratch),
+            |d| {
+                do_idct_to_out(
+                    d,
+                    &data[i..],
+                    chunks,
+                    &mut storage[..n],
+                    scratch,
+                    &mut out,
+                    i * D::F32Vec::LEN,
+                )
+            },
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn idct2d_wide<D: SimdDescriptor, const OUTLINE_1D: bool>(
     d: D,
@@ -475,8 +541,13 @@ fn idct2d_wide<D: SimdDescriptor, const OUTLINE_1D: bool>(
     r: usize,
     storage: &mut [D::F32Vec],
     scratch: &mut [D::F32Vec],
+    out: &mut ImageRectMut<f32>,
 ) {
     assert!(r < c);
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (c, r),
+    });
     let data = D::F32Vec::make_array_slice_mut(data);
     let column_chunks = c / D::F32Vec::LEN;
     let row_chunks = r / D::F32Vec::LEN;
@@ -495,11 +566,22 @@ fn idct2d_wide<D: SimdDescriptor, const OUTLINE_1D: bool>(
         maybe_call::<D, OUTLINE_1D>(
             d,
             #[inline(always)]
-            |d| do_idct(d, &mut data[i..], column_chunks, &mut storage[..r], scratch),
+            |d| {
+                do_idct_to_out(
+                    d,
+                    &data[i..],
+                    column_chunks,
+                    &mut storage[..r],
+                    scratch,
+                    &mut out,
+                    i * D::F32Vec::LEN,
+                )
+            },
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn idct2d_thin<D: SimdDescriptor, const OUTLINE_1D: bool>(
     d: D,
@@ -508,8 +590,13 @@ fn idct2d_thin<D: SimdDescriptor, const OUTLINE_1D: bool>(
     r: usize,
     storage: &mut [D::F32Vec],
     scratch: &mut [D::F32Vec],
+    out: &mut ImageRectMut<f32>,
 ) {
     assert!(r > c);
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (c, r),
+    });
     let data = D::F32Vec::make_array_slice_mut(data);
     let column_chunks = c / D::F32Vec::LEN;
     let row_chunks = r / D::F32Vec::LEN;
@@ -541,7 +628,14 @@ fn idct2d_thin<D: SimdDescriptor, const OUTLINE_1D: bool>(
                 }
             }
         }
-        do_idct_trh(d, &mut data[i..], &mut storage[..r], scratch);
+        do_idct_trh_to_out(
+            d,
+            &data[i..],
+            &mut storage[..r],
+            scratch,
+            &mut out,
+            i * D::F32Vec::LEN,
+        );
     }
 }
 
@@ -568,12 +662,13 @@ fn idct2d_square_entry<D: SimdDescriptor>(
     d: D,
     data: &mut [f32],
     n: usize,
+    out: &mut ImageRectMut<f32>,
     scratch: &mut IdctLargeScratch,
 ) {
     let (storage, scratch) = scratch.get(d, n);
     d.call(
         #[inline(always)]
-        |d| idct2d_square::<D, true>(d, data, n, storage, scratch),
+        |d| idct2d_square::<D, true>(d, data, n, storage, scratch, out),
     );
 }
 
@@ -582,12 +677,13 @@ fn idct2d_wide_entry<D: SimdDescriptor>(
     data: &mut [f32],
     w: usize,
     h: usize,
+    out: &mut ImageRectMut<f32>,
     scratch: &mut IdctLargeScratch,
 ) {
     let (storage, scratch) = scratch.get(d, w);
     d.call(
         #[inline(always)]
-        |d| idct2d_wide::<D, true>(d, data, w, h, storage, scratch),
+        |d| idct2d_wide::<D, true>(d, data, w, h, storage, scratch, out),
     );
 }
 
@@ -596,18 +692,24 @@ fn idct2d_thin_entry<D: SimdDescriptor>(
     data: &mut [f32],
     w: usize,
     h: usize,
+    out: &mut ImageRectMut<f32>,
     scratch: &mut IdctLargeScratch,
 ) {
     let (storage, scratch) = scratch.get(d, h);
     d.call(
         #[inline(always)]
-        |d| idct2d_thin::<D, true>(d, data, w, h, storage, scratch),
+        |d| idct2d_thin::<D, true>(d, data, w, h, storage, scratch, out),
     );
 }
 
 macro_rules! make_idct2d {
     ($name: ident, $h: literal, $w: literal, specialized) => {
-        pub fn $name<D: SimdDescriptor>(d: D, data: &mut [f32], scratch: &mut IdctLargeScratch) {
+        pub fn $name<D: SimdDescriptor>(
+            d: D,
+            data: &mut [f32],
+            out: &mut ImageRectMut<f32>,
+            scratch: &mut IdctLargeScratch,
+        ) {
             let max_dim = if $w > $h { $w } else { $h };
             let (storage, scratch) = scratch.get(d, max_dim);
             let storage = &mut storage[..max_dim];
@@ -616,24 +718,29 @@ macro_rules! make_idct2d {
                 #[inline(always)]
                 |d| {
                     if $w == $h {
-                        idct2d_square::<D, false>(d, data, $w, storage, scratch);
+                        idct2d_square::<D, false>(d, data, $w, storage, scratch, out);
                     } else if $w > $h {
-                        idct2d_wide::<D, false>(d, data, $w, $h, storage, scratch);
+                        idct2d_wide::<D, false>(d, data, $w, $h, storage, scratch, out);
                     } else {
-                        idct2d_thin::<D, false>(d, data, $w, $h, storage, scratch);
+                        idct2d_thin::<D, false>(d, data, $w, $h, storage, scratch, out);
                     }
                 },
             );
         }
     };
     ($name: ident, $h: literal, $w: literal) => {
-        pub fn $name<D: SimdDescriptor>(d: D, data: &mut [f32], scratch: &mut IdctLargeScratch) {
+        pub fn $name<D: SimdDescriptor>(
+            d: D,
+            data: &mut [f32],
+            out: &mut ImageRectMut<f32>,
+            scratch: &mut IdctLargeScratch,
+        ) {
             if $w == $h {
-                idct2d_square_entry(d, data, $w, scratch);
+                idct2d_square_entry(d, data, $w, out, scratch);
             } else if $w > $h {
-                idct2d_wide_entry(d, data, $w, $h, scratch);
+                idct2d_wide_entry(d, data, $w, $h, out, scratch);
             } else {
-                idct2d_thin_entry(d, data, $w, $h, scratch);
+                idct2d_thin_entry(d, data, $w, $h, out, scratch);
             }
         }
     };

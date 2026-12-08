@@ -8,6 +8,7 @@
 #![allow(clippy::erasing_op)]
 #![allow(clippy::identity_op)]
 use jxl_simd::{F32SimdVec, SimdDescriptor};
+use plane_buffer::{ImageRectMut, Rect};
 
 use crate::*;
 
@@ -97,6 +98,38 @@ pub(super) fn do_idct_8<D: SimdDescriptor>(
     v5.store_array(&mut data[5 * stride]);
     v6.store_array(&mut data[6 * stride]);
     v7.store_array(&mut data[7 * stride]);
+}
+
+#[inline(always)]
+pub(super) fn do_idct_8_to_out<D: SimdDescriptor>(
+    d: D,
+    data: &[<D::F32Vec as F32SimdVec>::UnderlyingArray],
+    stride: usize,
+    out: &mut ImageRectMut<f32>,
+    out_col: usize,
+) {
+    assert!(data.len() > 7 * stride);
+    let mut out = out.rect(Rect {
+        origin: (out_col, 0),
+        size: (D::F32Vec::LEN, 8),
+    });
+    let mut v0 = D::F32Vec::load_array(d, &data[0 * stride]);
+    let mut v1 = D::F32Vec::load_array(d, &data[1 * stride]);
+    let mut v2 = D::F32Vec::load_array(d, &data[2 * stride]);
+    let mut v3 = D::F32Vec::load_array(d, &data[3 * stride]);
+    let mut v4 = D::F32Vec::load_array(d, &data[4 * stride]);
+    let mut v5 = D::F32Vec::load_array(d, &data[5 * stride]);
+    let mut v6 = D::F32Vec::load_array(d, &data[6 * stride]);
+    let mut v7 = D::F32Vec::load_array(d, &data[7 * stride]);
+    (v0, v1, v2, v3, v4, v5, v6, v7) = idct_8(d, v0, v1, v2, v3, v4, v5, v6, v7);
+    v0.store(out.row(0));
+    v1.store(out.row(1));
+    v2.store(out.row(2));
+    v3.store(out.row(3));
+    v4.store(out.row(4));
+    v5.store(out.row(5));
+    v6.store(out.row(6));
+    v7.store(out.row(7));
 }
 
 #[inline(always)]

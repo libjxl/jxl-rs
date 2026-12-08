@@ -770,6 +770,7 @@ dependencies = [
  "criterion",
  "jxl_simd",
  "paste",
+ "plane-buffer",
  "rand 0.9.2",
  "rand_chacha 0.9.0",
  "test-log",

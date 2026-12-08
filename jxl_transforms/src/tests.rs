@@ -316,9 +316,54 @@ macro_rules! test_idct2d_eq_slow {
     };
 }
 
+macro_rules! test_idct2d_to_out_eq_slow {
+    ($test_name:ident, $rows:expr, $cols:expr, $fast_idct:expr, $tol:expr) => {
+        fn $test_name<D: SimdDescriptor>(d: D) {
+            use plane_buffer::{Image, ImageRectMut, Rect};
+            const N: usize = $rows;
+            const M: usize = $cols;
+
+            let slow_input = random_matrix(N, M);
+            let slow_output = slow_idct2d(&slow_input);
+            let mut fast_input: Vec<_> = slow_input
+                .iter()
+                .flat_map(|x| x.iter())
+                .map(|x| *x as f32)
+                .collect();
+
+            let sentinel = -12345.5f32;
+            let mut img = Image::<f32>::new_with_value((M + 7, N + 5), sentinel).unwrap();
+            let rect = Rect {
+                origin: (3, 2),
+                size: (M, N),
+            };
+            let fast_idct: fn(D, &mut [f32], &mut ImageRectMut<f32>) = $fast_idct;
+            fast_idct(d, &mut fast_input, &mut img.get_rect_mut(rect));
+
+            for r in 0..N + 5 {
+                let row = img.row(r);
+                for c in 0..M + 7 {
+                    if (2..2 + N).contains(&r) && (3..3 + M).contains(&c) {
+                        check_close(row[c] as f64, slow_output[r - 2][c - 3], $tol);
+                    } else {
+                        assert_eq!(row[c], sentinel);
+                    }
+                }
+            }
+        }
+        test_all_instruction_sets!($test_name);
+    };
+}
+
 macro_rules! test_idct2d_large {
     ($n:ident, $r:expr, $c:expr, $f:ident, $t:expr) => {
-        test_idct2d_eq_slow!($n, $r, $c, |d, x| $f(d, x, &mut Default::default()), $t);
+        test_idct2d_to_out_eq_slow!(
+            $n,
+            $r,
+            $c,
+            |d, x, o| $f(d, x, o, &mut Default::default()),
+            $t
+        );
     };
 }
 
@@ -326,15 +371,15 @@ test_idct2d_eq_slow!(test_idct2d_2_2_eq_slow, 2, 2, idct2d_2_2, 1e-6);
 test_idct2d_eq_slow!(test_idct2d_4_4_eq_slow, 4, 4, idct2d_4_4, 1e-6);
 test_idct2d_eq_slow!(test_idct2d_4_8_eq_slow, 4, 8, idct2d_4_8, 1e-6);
 test_idct2d_eq_slow!(test_idct2d_8_4_eq_slow, 8, 4, idct2d_8_4, 1e-6);
-test_idct2d_eq_slow!(test_idct2d_8_8_eq_slow, 8, 8, idct2d_8_8, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_16_8_eq_slow, 16, 8, idct2d_16_8, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_8_16_eq_slow, 8, 16, idct2d_8_16, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_16_16_eq_slow, 16, 16, idct2d_16_16, 1e-5);
-test_idct2d_eq_slow!(test_idct2d_32_8_eq_slow, 32, 8, idct2d_32_8, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_8_32_eq_slow, 8, 32, idct2d_8_32, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_32_16_eq_slow, 32, 16, idct2d_32_16, 1e-5);
-test_idct2d_eq_slow!(test_idct2d_16_32_eq_slow, 16, 32, idct2d_16_32, 1e-5);
-test_idct2d_eq_slow!(test_idct2d_32_32_eq_slow, 32, 32, idct2d_32_32, 5e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_8_8_eq_slow, 8, 8, idct2d_8_8, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_16_8_eq_slow, 16, 8, idct2d_16_8, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_8_16_eq_slow, 8, 16, idct2d_8_16, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_16_16_eq_slow, 16, 16, idct2d_16_16, 1e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_32_8_eq_slow, 32, 8, idct2d_32_8, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_8_32_eq_slow, 8, 32, idct2d_8_32, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_32_16_eq_slow, 32, 16, idct2d_32_16, 1e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_16_32_eq_slow, 16, 32, idct2d_16_32, 1e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_32_32_eq_slow, 32, 32, idct2d_32_32, 5e-5);
 test_idct2d_large!(test_idct2d_64_32_eq_slow, 64, 32, idct2d_64_32, 1e-4);
 test_idct2d_large!(test_idct2d_32_64_eq_slow, 32, 64, idct2d_32_64, 1e-4);
 test_idct2d_large!(test_idct2d_64_64_eq_slow, 64, 64, idct2d_64_64, 1e-4);

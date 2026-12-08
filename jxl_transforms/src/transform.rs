@@ -7,6 +7,7 @@
 #![allow(clippy::approx_constant)]
 
 use jxl_simd::{simd_function, SimdDescriptor};
+use plane_buffer::ImageRectMut;
 
 use crate::transform_map::HfTransformType;
 use crate::*;
@@ -374,159 +375,27 @@ fn afv_transform_to_pixels<D: SimdDescriptor>(
 }
 
 #[inline(always)]
-pub fn transform_to_pixels_impl<D: SimdDescriptor>(
+fn transform_8x8_special_impl<D: SimdDescriptor>(
     d: D,
     transform_type: HfTransformType,
-    lf: &mut [f32],
+    lf: &[f32],
     transform_buffer: &mut [f32],
-    idct_scratch: &mut IdctLargeScratch,
 ) {
     match transform_type {
-        HfTransformType::DCT => d.call(
-            #[inline(always)]
-            |_| {
-                transform_buffer[0] = lf[0];
-                idct2d_8_8(d, &mut transform_buffer[0..64]);
-            },
-        ),
-        HfTransformType::DCT16X16 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_2_2(d, &mut lf[..4], transform_buffer);
-                idct2d_16_16(d, &mut transform_buffer[0..256]);
-            },
-        ),
-        HfTransformType::DCT32X32 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_4_4(d, &mut lf[..16], transform_buffer);
-                idct2d_32_32(d, &mut transform_buffer[0..1024]);
-            },
-        ),
-        HfTransformType::DCT16X8 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_2_1(d, &mut lf[..2], transform_buffer);
-                idct2d_16_8(d, &mut transform_buffer[0..128]);
-            },
-        ),
-        HfTransformType::DCT8X16 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_1_2(d, &mut lf[..2], transform_buffer);
-                idct2d_8_16(d, &mut transform_buffer[0..128]);
-            },
-        ),
-        HfTransformType::DCT32X8 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_4_1(d, &mut lf[..4], transform_buffer);
-                idct2d_32_8(d, &mut transform_buffer[0..256]);
-            },
-        ),
-        HfTransformType::DCT8X32 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_1_4(d, &mut lf[..4], transform_buffer);
-                idct2d_8_32(d, &mut transform_buffer[0..256]);
-            },
-        ),
-        HfTransformType::DCT32X16 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_4_2(d, &mut lf[..8], transform_buffer);
-                idct2d_32_16(d, &mut transform_buffer[0..512]);
-            },
-        ),
-        HfTransformType::DCT16X32 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_2_4(d, &mut lf[..8], transform_buffer);
-                idct2d_16_32(d, &mut transform_buffer[0..512]);
-            },
-        ),
-        HfTransformType::DCT64X64 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_8_8(d, &mut lf[..64], transform_buffer);
-                idct2d_64_64(d, &mut transform_buffer[0..4096], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT64X32 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_8_4(d, &mut lf[..32], transform_buffer);
-                idct2d_64_32(d, &mut transform_buffer[0..2048], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT32X64 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_4_8(d, &mut lf[..32], transform_buffer);
-                idct2d_32_64(d, &mut transform_buffer[0..2048], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT128X128 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_16_16(d, &mut lf[..256], transform_buffer);
-                idct2d_128_128(d, &mut transform_buffer[0..16384], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT128X64 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_16_8(d, &mut lf[..128], transform_buffer);
-                idct2d_128_64(d, &mut transform_buffer[0..8192], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT64X128 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_8_16(d, &mut lf[..128], transform_buffer);
-                idct2d_64_128(d, &mut transform_buffer[0..8192], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT256X256 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_32_32(d, &mut lf[..1024], transform_buffer);
-                idct2d_256_256(d, &mut transform_buffer[0..65536], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT256X128 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_32_16(d, &mut lf[..512], transform_buffer);
-                idct2d_256_128(d, &mut transform_buffer[0..32768], idct_scratch);
-            },
-        ),
-        HfTransformType::DCT128X256 => d.call(
-            #[inline(always)]
-            |_| {
-                reinterpreting_dct2d_16_32(d, &mut lf[..512], transform_buffer);
-                idct2d_128_256(d, &mut transform_buffer[0..32768], idct_scratch);
-            },
-        ),
-        HfTransformType::AFV0 => {
+        HfTransformType::AFV0
+        | HfTransformType::AFV1
+        | HfTransformType::AFV2
+        | HfTransformType::AFV3 => {
+            let afv_kind = match transform_type {
+                HfTransformType::AFV0 => 0,
+                HfTransformType::AFV1 => 1,
+                HfTransformType::AFV2 => 2,
+                HfTransformType::AFV3 => 3,
+                _ => unreachable!(),
+            };
             transform_buffer[0] = lf[0];
             let block: [f32; 64] = transform_buffer[0..64].try_into().unwrap();
-            afv_transform_to_pixels::<D>(d, 0, &block, &mut transform_buffer[0..64]);
-        }
-        HfTransformType::AFV1 => {
-            transform_buffer[0] = lf[0];
-            let block: [f32; 64] = transform_buffer[0..64].try_into().unwrap();
-            afv_transform_to_pixels::<D>(d, 1, &block, &mut transform_buffer[0..64]);
-        }
-        HfTransformType::AFV2 => {
-            transform_buffer[0] = lf[0];
-            let block: [f32; 64] = transform_buffer[0..64].try_into().unwrap();
-            afv_transform_to_pixels::<D>(d, 2, &block, &mut transform_buffer[0..64]);
-        }
-        HfTransformType::AFV3 => {
-            transform_buffer[0] = lf[0];
-            let block: [f32; 64] = transform_buffer[0..64].try_into().unwrap();
-            afv_transform_to_pixels::<D>(d, 3, &block, &mut transform_buffer[0..64]);
+            afv_transform_to_pixels::<D>(d, afv_kind, &block, &mut transform_buffer[0..64]);
         }
         HfTransformType::IDENTITY => {
             transform_buffer[0] = lf[0];
@@ -661,7 +530,165 @@ pub fn transform_to_pixels_impl<D: SimdDescriptor>(
                 }
             }
         }
-    };
+        _ => unreachable!(),
+    }
+}
+
+fn transform_8x8_special_to_out<D: SimdDescriptor>(
+    d: D,
+    transform_type: HfTransformType,
+    lf: &[f32],
+    transform_buffer: &mut [f32],
+    out: &mut ImageRectMut<f32>,
+) {
+    d.call(
+        #[inline(always)]
+        |d| {
+            transform_8x8_special_impl(d, transform_type, lf, transform_buffer);
+            assert!(out.size().0 >= 8 && out.size().1 >= 8);
+            for (i, src) in transform_buffer[..64].chunks_exact(8).enumerate() {
+                out.row(i)[..8].copy_from_slice(src);
+            }
+        },
+    );
+}
+
+#[inline(always)]
+pub fn transform_to_pixels_impl<D: SimdDescriptor>(
+    d: D,
+    transform_type: HfTransformType,
+    lf: &mut [f32],
+    transform_buffer: &mut [f32],
+    out: &mut ImageRectMut<f32>,
+    idct_scratch: &mut IdctLargeScratch,
+) {
+    macro_rules! run_dct {
+        ($rdct:ident, $lf_len:expr, $idct:ident, $tb_len:expr $(, $scratch:ident)?) => {
+            d.call(
+                #[inline(always)]
+                |d| {
+                    $rdct(d, &mut lf[..$lf_len], transform_buffer);
+                    $idct(d, &mut transform_buffer[..$tb_len], out $(, $scratch)?);
+                },
+            )
+        };
+    }
+
+    match transform_type {
+        HfTransformType::DCT => d.call(
+            #[inline(always)]
+            |d| {
+                transform_buffer[0] = lf[0];
+                idct2d_8_8(d, &mut transform_buffer[..64], out);
+            },
+        ),
+        HfTransformType::DCT16X16 => run_dct!(reinterpreting_dct2d_2_2, 4, idct2d_16_16, 256),
+        HfTransformType::DCT32X32 => run_dct!(reinterpreting_dct2d_4_4, 16, idct2d_32_32, 1024),
+        HfTransformType::DCT16X8 => run_dct!(reinterpreting_dct2d_2_1, 2, idct2d_16_8, 128),
+        HfTransformType::DCT8X16 => run_dct!(reinterpreting_dct2d_1_2, 2, idct2d_8_16, 128),
+        HfTransformType::DCT32X8 => run_dct!(reinterpreting_dct2d_4_1, 4, idct2d_32_8, 256),
+        HfTransformType::DCT8X32 => run_dct!(reinterpreting_dct2d_1_4, 4, idct2d_8_32, 256),
+        HfTransformType::DCT32X16 => run_dct!(reinterpreting_dct2d_4_2, 8, idct2d_32_16, 512),
+        HfTransformType::DCT16X32 => run_dct!(reinterpreting_dct2d_2_4, 8, idct2d_16_32, 512),
+        HfTransformType::DCT64X64 => {
+            run_dct!(
+                reinterpreting_dct2d_8_8,
+                64,
+                idct2d_64_64,
+                4096,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT64X32 => {
+            run_dct!(
+                reinterpreting_dct2d_8_4,
+                32,
+                idct2d_64_32,
+                2048,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT32X64 => {
+            run_dct!(
+                reinterpreting_dct2d_4_8,
+                32,
+                idct2d_32_64,
+                2048,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT128X128 => {
+            run_dct!(
+                reinterpreting_dct2d_16_16,
+                256,
+                idct2d_128_128,
+                16384,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT128X64 => {
+            run_dct!(
+                reinterpreting_dct2d_16_8,
+                128,
+                idct2d_128_64,
+                8192,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT64X128 => {
+            run_dct!(
+                reinterpreting_dct2d_8_16,
+                128,
+                idct2d_64_128,
+                8192,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT256X256 => {
+            run_dct!(
+                reinterpreting_dct2d_32_32,
+                1024,
+                idct2d_256_256,
+                65536,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT256X128 => {
+            run_dct!(
+                reinterpreting_dct2d_32_16,
+                512,
+                idct2d_256_128,
+                32768,
+                idct_scratch
+            )
+        }
+        HfTransformType::DCT128X256 => {
+            run_dct!(
+                reinterpreting_dct2d_16_32,
+                512,
+                idct2d_128_256,
+                32768,
+                idct_scratch
+            )
+        }
+        HfTransformType::AFV0
+        | HfTransformType::AFV1
+        | HfTransformType::AFV2
+        | HfTransformType::AFV3
+        | HfTransformType::IDENTITY
+        | HfTransformType::DCT2X2
+        | HfTransformType::DCT4X4
+        | HfTransformType::DCT8X4
+        | HfTransformType::DCT4X8 => {
+            transform_8x8_special_to_out(
+                d.maybe_downgrade_128bit(),
+                transform_type,
+                lf,
+                transform_buffer,
+                out,
+            );
+        }
+    }
 }
 
 simd_function!(
@@ -672,8 +699,9 @@ simd_function!(
         transform_type: HfTransformType,
         lf: &mut [f32],
         transform_buffer: &mut [f32],
+        out: &mut ImageRectMut<f32>,
         idct_scratch: &mut IdctLargeScratch,
     ) {
-        transform_to_pixels_impl(d, transform_type, lf, transform_buffer, idct_scratch);
+        transform_to_pixels_impl(d, transform_type, lf, transform_buffer, out, idct_scratch);
     }
 );

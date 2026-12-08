@@ -4,6 +4,7 @@
 // license that can be found in the LICENSE file.
 
 use jxl_simd::{F32SimdVec, SimdDescriptor};
+use plane_buffer::{ImageRectMut, Rect};
 
 use crate::*;
 
@@ -108,8 +109,12 @@ fn idct2d_8_4_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
 }
 
 #[inline(always)]
-fn idct2d_8_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_8_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 64, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (8, 8),
+    });
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -126,13 +131,17 @@ fn idct2d_8_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
                 data.swap(i * 8 + j + k * chunks, j * 8 + i + k * chunks);
             }
         }
-        do_idct_8(d, &mut data[i..], chunks);
+        do_idct_8_to_out(d, &data[i..], chunks, &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_8_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_8_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 128, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (16, 8),
+    });
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -148,13 +157,17 @@ fn idct2d_8_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
         for j in 0..row_chunks {
             D::F32Vec::transpose_square(d, &mut data[j * 16 + i..], column_chunks);
         }
-        do_idct_8(d, &mut data[i..], column_chunks);
+        do_idct_8_to_out(d, &data[i..], column_chunks, &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_8_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_8_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 256, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (32, 8),
+    });
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(32usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -170,13 +183,17 @@ fn idct2d_8_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
         for j in 0..row_chunks {
             D::F32Vec::transpose_square(d, &mut data[j * 32 + i..], column_chunks);
         }
-        do_idct_8(d, &mut data[i..], column_chunks);
+        do_idct_8_to_out(d, &data[i..], column_chunks, &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_16_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_16_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 128, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (8, 16),
+    });
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -202,13 +219,17 @@ fn idct2d_16_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
                 }
             }
         }
-        do_idct_16_trh(d, &mut data[i..]);
+        do_idct_16_trh_to_out(d, &data[i..], &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_16_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_16_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 256, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (16, 16),
+    });
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -225,13 +246,17 @@ fn idct2d_16_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
                 data.swap(i * 16 + j + k * chunks, j * 16 + i + k * chunks);
             }
         }
-        do_idct_16(d, &mut data[i..], chunks);
+        do_idct_16_to_out(d, &data[i..], chunks, &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_16_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_16_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 512, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (32, 16),
+    });
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(32usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -247,13 +272,17 @@ fn idct2d_16_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
         for j in 0..row_chunks {
             D::F32Vec::transpose_square(d, &mut data[j * 32 + i..], column_chunks);
         }
-        do_idct_16(d, &mut data[i..], column_chunks);
+        do_idct_16_to_out(d, &data[i..], column_chunks, &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_32_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_32_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 256, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (8, 32),
+    });
     const { assert!(32usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -279,13 +308,17 @@ fn idct2d_32_8_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
                 }
             }
         }
-        do_idct_32_trq(d, &mut data[i..]);
+        do_idct_32_trq_to_out(d, &data[i..], &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_32_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_32_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 512, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (16, 32),
+    });
     const { assert!(32usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -311,13 +344,17 @@ fn idct2d_32_16_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
                 }
             }
         }
-        do_idct_32_trh(d, &mut data[i..]);
+        do_idct_32_trh_to_out(d, &data[i..], &mut out, i * D::F32Vec::LEN);
     }
 }
 
 #[inline(always)]
-fn idct2d_32_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+fn idct2d_32_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     assert_eq!(data.len(), 1024, "Data length mismatch");
+    let mut out = out.rect(Rect {
+        origin: (0, 0),
+        size: (32, 32),
+    });
     const { assert!(32usize.is_multiple_of(D::F32Vec::LEN)) };
     const { assert!(32usize.is_multiple_of(D::F32Vec::LEN)) };
     let data = D::F32Vec::make_array_slice_mut(data);
@@ -334,7 +371,7 @@ fn idct2d_32_32_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {
                 data.swap(i * 32 + j + k * chunks, j * 32 + i + k * chunks);
             }
         }
-        do_idct_32(d, &mut data[i..], chunks);
+        do_idct_32_to_out(d, &data[i..], chunks, &mut out, i * D::F32Vec::LEN);
     }
 }
 
@@ -368,59 +405,59 @@ pub fn idct2d_8_4<D: SimdDescriptor>(d: D, data: &mut [f32]) {
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_8_8<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+pub fn idct2d_8_8<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     let d = d.maybe_downgrade_256bit();
-    idct2d_8_8_impl(d, data)
+    idct2d_8_8_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_8_16<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+pub fn idct2d_8_16<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     let d = d.maybe_downgrade_256bit();
-    idct2d_8_16_impl(d, data)
+    idct2d_8_16_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_8_32<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+pub fn idct2d_8_32<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     let d = d.maybe_downgrade_256bit();
-    idct2d_8_32_impl(d, data)
+    idct2d_8_32_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_16_8<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+pub fn idct2d_16_8<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     let d = d.maybe_downgrade_256bit();
-    idct2d_16_8_impl(d, data)
+    idct2d_16_8_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_16_16<D: SimdDescriptor>(d: D, data: &mut [f32]) {
-    idct2d_16_16_impl(d, data)
+pub fn idct2d_16_16<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
+    idct2d_16_16_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_16_32<D: SimdDescriptor>(d: D, data: &mut [f32]) {
-    idct2d_16_32_impl(d, data)
+pub fn idct2d_16_32<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
+    idct2d_16_32_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_32_8<D: SimdDescriptor>(d: D, data: &mut [f32]) {
+pub fn idct2d_32_8<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
     let d = d.maybe_downgrade_256bit();
-    idct2d_32_8_impl(d, data)
+    idct2d_32_8_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_32_16<D: SimdDescriptor>(d: D, data: &mut [f32]) {
-    idct2d_32_16_impl(d, data)
+pub fn idct2d_32_16<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
+    idct2d_32_16_impl(d, data, out)
 }
 
 #[inline(always)]
 #[allow(unused_variables)]
-pub fn idct2d_32_32<D: SimdDescriptor>(d: D, data: &mut [f32]) {
-    idct2d_32_32_impl(d, data)
+pub fn idct2d_32_32<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {
+    idct2d_32_32_impl(d, data, out)
 }
