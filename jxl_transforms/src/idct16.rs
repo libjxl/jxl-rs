@@ -62,111 +62,284 @@ pub(super) fn idct_16<D: SimdDescriptor>(
     let mul = D::F32Vec::splat(d, 1.3065629648763764);
     let mut v24 = v21.mul_add(mul, v17);
     let mut v25 = v21.neg_mul_add(mul, v17);
-    let mut v26 = v2 + v6;
-    let mut v27 = v6 + v10;
-    let mut v28 = v10 + v14;
-    let mut v29 = v2 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
-    let mut v30 = v29 + v27;
-    let mut v31 = v29 - v27;
-    let mut v32 = v26 + v28;
-    let mut v33 = v26 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
-    let mut v34 = v33 + v32;
-    let mut v35 = v33 - v32;
+    let mut v26 = v2 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v27 = v14 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v28 = v6 + v10;
+    let mut v29 = v6 - v10;
+    let mut v30 = v26 + v28;
+    let mut v31 = v26 - v28;
+    let mut v32 = v27 + v29;
+    let mut v33 = v27 - v29;
+    let t = D::F32Vec::splat(d, 0.1989123673796580);
+    let c = D::F32Vec::splat(d, 0.9807852804032304);
+    let mut v34 = v32.mul_add(t, v30);
+    let mut v35 = v30.neg_mul_add(t, v32);
+    let mut v36 = v34.mul_add(c, v22);
+    let mut v37 = v34.neg_mul_add(c, v22);
+    let mut v38 = v35.neg_mul_add(c, v23);
+    let mut v39 = v35.mul_add(c, v23);
+    let t = D::F32Vec::splat(d, 0.6681786379192989);
+    let c = D::F32Vec::splat(d, 0.8314696123025452);
+    let mut v40 = v33.neg_mul_add(t, v31);
+    let mut v41 = v31.mul_add(t, v33);
+    let mut v42 = v40.mul_add(c, v24);
+    let mut v43 = v40.neg_mul_add(c, v24);
+    let mut v44 = v41.mul_add(c, v25);
+    let mut v45 = v41.neg_mul_add(c, v25);
+    let mut v46 = v1 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v47 = v15 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v48 = v3 + v5;
+    let mut v49 = v3 - v5;
+    let mut v50 = v7 + v9;
+    let mut v51 = v7 - v9;
+    let mut v52 = v11 + v13;
+    let mut v53 = v11 - v13;
+    let mut v54 = v46 + v50;
+    let mut v55 = v46 - v50;
+    let mut v56 = v48 + v52;
+    let mut v57 = v48 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v58 = v57 + v56;
+    let mut v59 = v57 - v56;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
-    let mut v36 = v34.mul_add(mul, v30);
-    let mut v37 = v34.neg_mul_add(mul, v30);
+    let mut v60 = v58.mul_add(mul, v54);
+    let mut v61 = v58.neg_mul_add(mul, v54);
     let mul = D::F32Vec::splat(d, 1.3065629648763764);
-    let mut v38 = v35.mul_add(mul, v31);
-    let mut v39 = v35.neg_mul_add(mul, v31);
-    let mul = D::F32Vec::splat(d, 0.5097955791041592);
-    let mut v40 = v36.mul_add(mul, v22);
-    let mut v41 = v36.neg_mul_add(mul, v22);
-    let mul = D::F32Vec::splat(d, 0.6013448869350453);
-    let mut v42 = v38.mul_add(mul, v24);
-    let mut v43 = v38.neg_mul_add(mul, v24);
-    let mul = D::F32Vec::splat(d, 0.8999762231364156);
-    let mut v44 = v39.mul_add(mul, v25);
-    let mut v45 = v39.neg_mul_add(mul, v25);
-    let mul = D::F32Vec::splat(d, 2.5629154477415055);
-    let mut v46 = v37.mul_add(mul, v23);
-    let mut v47 = v37.neg_mul_add(mul, v23);
-    let mut v48 = v1 + v3;
-    let mut v49 = v3 + v5;
-    let mut v50 = v5 + v7;
-    let mut v51 = v7 + v9;
-    let mut v52 = v9 + v11;
-    let mut v53 = v11 + v13;
-    let mut v54 = v13 + v15;
-    let mut v55 = v1 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
-    let mut v56 = v55 + v51;
-    let mut v57 = v55 - v51;
-    let mut v58 = v49 + v53;
-    let mut v59 = v49 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
-    let mut v60 = v59 + v58;
-    let mut v61 = v59 - v58;
+    let mut v62 = v59.mul_add(mul, v55);
+    let mut v63 = v59.neg_mul_add(mul, v55);
+    let mut v64 = v47 + v51;
+    let mut v65 = v47 - v51;
+    let mut v66 = v53 + v49;
+    let mut v67 = v53 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v68 = v67 + v66;
+    let mut v69 = v67 - v66;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
-    let mut v62 = v60.mul_add(mul, v56);
-    let mut v63 = v60.neg_mul_add(mul, v56);
+    let mut v70 = v68.mul_add(mul, v64);
+    let mut v71 = v68.neg_mul_add(mul, v64);
     let mul = D::F32Vec::splat(d, 1.3065629648763764);
-    let mut v64 = v61.mul_add(mul, v57);
-    let mut v65 = v61.neg_mul_add(mul, v57);
-    let mut v66 = v48 + v50;
-    let mut v67 = v50 + v52;
-    let mut v68 = v52 + v54;
-    let mut v69 = v48 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
-    let mut v70 = v69 + v67;
-    let mut v71 = v69 - v67;
-    let mut v72 = v66 + v68;
-    let mut v73 = v66 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
-    let mut v74 = v73 + v72;
-    let mut v75 = v73 - v72;
-    let mul = D::F32Vec::splat(d, 0.5411961001461970);
-    let mut v76 = v74.mul_add(mul, v70);
-    let mut v77 = v74.neg_mul_add(mul, v70);
-    let mul = D::F32Vec::splat(d, 1.3065629648763764);
-    let mut v78 = v75.mul_add(mul, v71);
-    let mut v79 = v75.neg_mul_add(mul, v71);
-    let mul = D::F32Vec::splat(d, 0.5097955791041592);
-    let mut v80 = v76.mul_add(mul, v62);
-    let mut v81 = v76.neg_mul_add(mul, v62);
-    let mul = D::F32Vec::splat(d, 0.6013448869350453);
-    let mut v82 = v78.mul_add(mul, v64);
-    let mut v83 = v78.neg_mul_add(mul, v64);
-    let mul = D::F32Vec::splat(d, 0.8999762231364156);
-    let mut v84 = v79.mul_add(mul, v65);
-    let mut v85 = v79.neg_mul_add(mul, v65);
-    let mul = D::F32Vec::splat(d, 2.5629154477415055);
-    let mut v86 = v77.mul_add(mul, v63);
-    let mut v87 = v77.neg_mul_add(mul, v63);
-    let mul = D::F32Vec::splat(d, 0.5024192861881557);
-    let mut v88 = v80.mul_add(mul, v40);
-    let mut v89 = v80.neg_mul_add(mul, v40);
-    let mul = D::F32Vec::splat(d, 0.5224986149396889);
-    let mut v90 = v82.mul_add(mul, v42);
-    let mut v91 = v82.neg_mul_add(mul, v42);
-    let mul = D::F32Vec::splat(d, 0.5669440348163577);
-    let mut v92 = v84.mul_add(mul, v44);
-    let mut v93 = v84.neg_mul_add(mul, v44);
-    let mul = D::F32Vec::splat(d, 0.6468217833599901);
-    let mut v94 = v86.mul_add(mul, v46);
-    let mut v95 = v86.neg_mul_add(mul, v46);
-    let mul = D::F32Vec::splat(d, 0.7881546234512502);
-    let mut v96 = v87.mul_add(mul, v47);
-    let mut v97 = v87.neg_mul_add(mul, v47);
-    let mul = D::F32Vec::splat(d, 1.0606776859903471);
-    let mut v98 = v85.mul_add(mul, v45);
-    let mut v99 = v85.neg_mul_add(mul, v45);
-    let mul = D::F32Vec::splat(d, 1.7224470982383342);
-    let mut v100 = v83.mul_add(mul, v43);
-    let mut v101 = v83.neg_mul_add(mul, v43);
-    let mul = D::F32Vec::splat(d, 5.1011486186891553);
-    let mut v102 = v81.mul_add(mul, v41);
-    let mut v103 = v81.neg_mul_add(mul, v41);
+    let mut v72 = v69.mul_add(mul, v65);
+    let mut v73 = v69.neg_mul_add(mul, v65);
+    let t = D::F32Vec::splat(d, 0.0984914033571642);
+    let c = D::F32Vec::splat(d, 0.9951847266721969);
+    let mut v74 = v70.mul_add(t, v60);
+    let mut v75 = v60.neg_mul_add(t, v70);
+    let mut v76 = v74.mul_add(c, v36);
+    let mut v77 = v74.neg_mul_add(c, v36);
+    let mut v78 = v75.neg_mul_add(c, v37);
+    let mut v79 = v75.mul_add(c, v37);
+    let t = D::F32Vec::splat(d, 0.3033466836073424);
+    let c = D::F32Vec::splat(d, 0.9569403357322088);
+    let mut v80 = v72.neg_mul_add(t, v62);
+    let mut v81 = v62.mul_add(t, v72);
+    let mut v82 = v80.mul_add(c, v42);
+    let mut v83 = v80.neg_mul_add(c, v42);
+    let mut v84 = v81.mul_add(c, v43);
+    let mut v85 = v81.neg_mul_add(c, v43);
+    let t = D::F32Vec::splat(d, 0.5345111359507916);
+    let c = D::F32Vec::splat(d, 0.8819212643483550);
+    let mut v86 = v73.mul_add(t, v63);
+    let mut v87 = v63.neg_mul_add(t, v73);
+    let mut v88 = v86.mul_add(c, v44);
+    let mut v89 = v86.neg_mul_add(c, v44);
+    let mut v90 = v87.neg_mul_add(c, v45);
+    let mut v91 = v87.mul_add(c, v45);
+    let t = D::F32Vec::splat(d, 0.8206787908286602);
+    let c = D::F32Vec::splat(d, 0.7730104533627370);
+    let mut v92 = v71.neg_mul_add(t, v61);
+    let mut v93 = v61.mul_add(t, v71);
+    let mut v94 = v92.mul_add(c, v38);
+    let mut v95 = v92.neg_mul_add(c, v38);
+    let mut v96 = v93.mul_add(c, v39);
+    let mut v97 = v93.neg_mul_add(c, v39);
     (
-        v88, v90, v92, v94, v96, v98, v100, v102, v103, v101, v99, v97, v95, v93, v91, v89,
+        v76, v82, v88, v94, v96, v90, v84, v78, v79, v85, v91, v97, v95, v89, v83, v77,
     )
 }
 
+macro_rules! split_idct_16 {
+    ($d:expr, |$idx:ident| $load:expr, |$sidx:ident, $val:ident| $store:expr) => {{
+        let d = $d;
+        let (e0, e1, e2, e3, e4, e5, e6, e7) = idct_8(
+            d,
+            {
+                let $idx: usize = 0;
+                $load
+            },
+            {
+                let $idx: usize = 2;
+                $load
+            },
+            {
+                let $idx: usize = 4;
+                $load
+            },
+            {
+                let $idx: usize = 6;
+                $load
+            },
+            {
+                let $idx: usize = 8;
+                $load
+            },
+            {
+                let $idx: usize = 10;
+                $load
+            },
+            {
+                let $idx: usize = 12;
+                $load
+            },
+            {
+                let $idx: usize = 14;
+                $load
+            },
+        );
+        let sqrt2 = D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+        let u0 = {
+            let $idx: usize = 1;
+            $load
+        } * sqrt2;
+        let v0 = {
+            let $idx: usize = 15;
+            $load
+        } * sqrt2;
+        let a = {
+            let $idx: usize = 3;
+            $load
+        };
+        let b = {
+            let $idx: usize = 5;
+            $load
+        };
+        let u1 = a + b;
+        let v3 = a - b;
+        let a = {
+            let $idx: usize = 7;
+            $load
+        };
+        let b = {
+            let $idx: usize = 9;
+            $load
+        };
+        let u2 = a + b;
+        let v2 = a - b;
+        let a = {
+            let $idx: usize = 11;
+            $load
+        };
+        let b = {
+            let $idx: usize = 13;
+            $load
+        };
+        let u3 = a + b;
+        let v1 = a - b;
+        let (u0, u1, u2, u3) = idct_4(d, u0, u1, u2, u3);
+        let (v0, v1, v2, v3) = idct_4(d, v0, v1, v2, v3);
+        let t = D::F32Vec::splat(d, 0.0984914033571642);
+        let c = D::F32Vec::splat(d, 0.9951847266721969);
+        let p = v0.mul_add(t, u0);
+        let q = u0.neg_mul_add(t, v0);
+        {
+            let $sidx: usize = 0;
+            let $val = p.mul_add(c, e0);
+            $store;
+        }
+        {
+            let $sidx: usize = 15;
+            let $val = p.neg_mul_add(c, e0);
+            $store;
+        }
+        {
+            let $sidx: usize = 7;
+            let $val = q.neg_mul_add(c, e7);
+            $store;
+        }
+        {
+            let $sidx: usize = 8;
+            let $val = q.mul_add(c, e7);
+            $store;
+        }
+        let t = D::F32Vec::splat(d, 0.3033466836073424);
+        let c = D::F32Vec::splat(d, 0.9569403357322088);
+        let p = v1.neg_mul_add(t, u1);
+        let q = u1.mul_add(t, v1);
+        {
+            let $sidx: usize = 1;
+            let $val = p.mul_add(c, e1);
+            $store;
+        }
+        {
+            let $sidx: usize = 14;
+            let $val = p.neg_mul_add(c, e1);
+            $store;
+        }
+        {
+            let $sidx: usize = 6;
+            let $val = q.mul_add(c, e6);
+            $store;
+        }
+        {
+            let $sidx: usize = 9;
+            let $val = q.neg_mul_add(c, e6);
+            $store;
+        }
+        let t = D::F32Vec::splat(d, 0.5345111359507916);
+        let c = D::F32Vec::splat(d, 0.8819212643483550);
+        let p = v2.mul_add(t, u2);
+        let q = u2.neg_mul_add(t, v2);
+        {
+            let $sidx: usize = 2;
+            let $val = p.mul_add(c, e2);
+            $store;
+        }
+        {
+            let $sidx: usize = 13;
+            let $val = p.neg_mul_add(c, e2);
+            $store;
+        }
+        {
+            let $sidx: usize = 5;
+            let $val = q.neg_mul_add(c, e5);
+            $store;
+        }
+        {
+            let $sidx: usize = 10;
+            let $val = q.mul_add(c, e5);
+            $store;
+        }
+        let t = D::F32Vec::splat(d, 0.8206787908286602);
+        let c = D::F32Vec::splat(d, 0.7730104533627370);
+        let p = v3.neg_mul_add(t, u3);
+        let q = u3.mul_add(t, v3);
+        {
+            let $sidx: usize = 3;
+            let $val = p.mul_add(c, e3);
+            $store;
+        }
+        {
+            let $sidx: usize = 12;
+            let $val = p.neg_mul_add(c, e3);
+            $store;
+        }
+        {
+            let $sidx: usize = 4;
+            let $val = q.mul_add(c, e4);
+            $store;
+        }
+        {
+            let $sidx: usize = 11;
+            let $val = q.neg_mul_add(c, e4);
+            $store;
+        }
+    }};
+}
+
+#[allow(clippy::excessive_precision)]
+#[inline(always)]
+pub(super) fn idct_16_array<D: SimdDescriptor>(d: D, data: &mut [D::F32Vec; 16]) {
+    split_idct_16!(d, |i| data[i], |i, v| data[i] = v);
+}
+
+#[allow(clippy::excessive_precision)]
 #[inline(always)]
 pub(super) fn do_idct_16<D: SimdDescriptor>(
     d: D,
@@ -174,45 +347,14 @@ pub(super) fn do_idct_16<D: SimdDescriptor>(
     stride: usize,
 ) {
     assert!(data.len() > 15 * stride);
-    let mut v0 = D::F32Vec::load_array(d, &data[0 * stride]);
-    let mut v1 = D::F32Vec::load_array(d, &data[1 * stride]);
-    let mut v2 = D::F32Vec::load_array(d, &data[2 * stride]);
-    let mut v3 = D::F32Vec::load_array(d, &data[3 * stride]);
-    let mut v4 = D::F32Vec::load_array(d, &data[4 * stride]);
-    let mut v5 = D::F32Vec::load_array(d, &data[5 * stride]);
-    let mut v6 = D::F32Vec::load_array(d, &data[6 * stride]);
-    let mut v7 = D::F32Vec::load_array(d, &data[7 * stride]);
-    let mut v8 = D::F32Vec::load_array(d, &data[8 * stride]);
-    let mut v9 = D::F32Vec::load_array(d, &data[9 * stride]);
-    let mut v10 = D::F32Vec::load_array(d, &data[10 * stride]);
-    let mut v11 = D::F32Vec::load_array(d, &data[11 * stride]);
-    let mut v12 = D::F32Vec::load_array(d, &data[12 * stride]);
-    let mut v13 = D::F32Vec::load_array(d, &data[13 * stride]);
-    let mut v14 = D::F32Vec::load_array(d, &data[14 * stride]);
-    let mut v15 = D::F32Vec::load_array(d, &data[15 * stride]);
-    (
-        v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-    ) = idct_16(
-        d, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+    split_idct_16!(
+        d,
+        |i| D::F32Vec::load_array(d, &data[i * stride]),
+        |i, v| v.store_array(&mut data[i * stride])
     );
-    v0.store_array(&mut data[0 * stride]);
-    v1.store_array(&mut data[1 * stride]);
-    v2.store_array(&mut data[2 * stride]);
-    v3.store_array(&mut data[3 * stride]);
-    v4.store_array(&mut data[4 * stride]);
-    v5.store_array(&mut data[5 * stride]);
-    v6.store_array(&mut data[6 * stride]);
-    v7.store_array(&mut data[7 * stride]);
-    v8.store_array(&mut data[8 * stride]);
-    v9.store_array(&mut data[9 * stride]);
-    v10.store_array(&mut data[10 * stride]);
-    v11.store_array(&mut data[11 * stride]);
-    v12.store_array(&mut data[12 * stride]);
-    v13.store_array(&mut data[13 * stride]);
-    v14.store_array(&mut data[14 * stride]);
-    v15.store_array(&mut data[15 * stride]);
 }
 
+#[allow(clippy::excessive_precision)]
 #[inline(always)]
 pub(super) fn do_idct_16_rowblock<D: SimdDescriptor>(
     d: D,
@@ -221,93 +363,17 @@ pub(super) fn do_idct_16_rowblock<D: SimdDescriptor>(
     assert!(data.len() >= 16);
     const { assert!(16usize.is_multiple_of(D::F32Vec::LEN)) };
     let row_stride = 16 / D::F32Vec::LEN;
-    let mut v0 = D::F32Vec::load_array(
+    split_idct_16!(
         d,
-        &data[row_stride * (0 % D::F32Vec::LEN) + (0 / D::F32Vec::LEN)],
+        |i| D::F32Vec::load_array(
+            d,
+            &data[row_stride * (i % D::F32Vec::LEN) + (i / D::F32Vec::LEN)]
+        ),
+        |i, v| v.store_array(&mut data[row_stride * (i % D::F32Vec::LEN) + (i / D::F32Vec::LEN)])
     );
-    let mut v1 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (1 % D::F32Vec::LEN) + (1 / D::F32Vec::LEN)],
-    );
-    let mut v2 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (2 % D::F32Vec::LEN) + (2 / D::F32Vec::LEN)],
-    );
-    let mut v3 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (3 % D::F32Vec::LEN) + (3 / D::F32Vec::LEN)],
-    );
-    let mut v4 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (4 % D::F32Vec::LEN) + (4 / D::F32Vec::LEN)],
-    );
-    let mut v5 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (5 % D::F32Vec::LEN) + (5 / D::F32Vec::LEN)],
-    );
-    let mut v6 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (6 % D::F32Vec::LEN) + (6 / D::F32Vec::LEN)],
-    );
-    let mut v7 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (7 % D::F32Vec::LEN) + (7 / D::F32Vec::LEN)],
-    );
-    let mut v8 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (8 % D::F32Vec::LEN) + (8 / D::F32Vec::LEN)],
-    );
-    let mut v9 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (9 % D::F32Vec::LEN) + (9 / D::F32Vec::LEN)],
-    );
-    let mut v10 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (10 % D::F32Vec::LEN) + (10 / D::F32Vec::LEN)],
-    );
-    let mut v11 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (11 % D::F32Vec::LEN) + (11 / D::F32Vec::LEN)],
-    );
-    let mut v12 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (12 % D::F32Vec::LEN) + (12 / D::F32Vec::LEN)],
-    );
-    let mut v13 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (13 % D::F32Vec::LEN) + (13 / D::F32Vec::LEN)],
-    );
-    let mut v14 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (14 % D::F32Vec::LEN) + (14 / D::F32Vec::LEN)],
-    );
-    let mut v15 = D::F32Vec::load_array(
-        d,
-        &data[row_stride * (15 % D::F32Vec::LEN) + (15 / D::F32Vec::LEN)],
-    );
-    (
-        v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-    ) = idct_16(
-        d, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-    );
-    v0.store_array(&mut data[row_stride * (0 % D::F32Vec::LEN) + (0 / D::F32Vec::LEN)]);
-    v1.store_array(&mut data[row_stride * (1 % D::F32Vec::LEN) + (1 / D::F32Vec::LEN)]);
-    v2.store_array(&mut data[row_stride * (2 % D::F32Vec::LEN) + (2 / D::F32Vec::LEN)]);
-    v3.store_array(&mut data[row_stride * (3 % D::F32Vec::LEN) + (3 / D::F32Vec::LEN)]);
-    v4.store_array(&mut data[row_stride * (4 % D::F32Vec::LEN) + (4 / D::F32Vec::LEN)]);
-    v5.store_array(&mut data[row_stride * (5 % D::F32Vec::LEN) + (5 / D::F32Vec::LEN)]);
-    v6.store_array(&mut data[row_stride * (6 % D::F32Vec::LEN) + (6 / D::F32Vec::LEN)]);
-    v7.store_array(&mut data[row_stride * (7 % D::F32Vec::LEN) + (7 / D::F32Vec::LEN)]);
-    v8.store_array(&mut data[row_stride * (8 % D::F32Vec::LEN) + (8 / D::F32Vec::LEN)]);
-    v9.store_array(&mut data[row_stride * (9 % D::F32Vec::LEN) + (9 / D::F32Vec::LEN)]);
-    v10.store_array(&mut data[row_stride * (10 % D::F32Vec::LEN) + (10 / D::F32Vec::LEN)]);
-    v11.store_array(&mut data[row_stride * (11 % D::F32Vec::LEN) + (11 / D::F32Vec::LEN)]);
-    v12.store_array(&mut data[row_stride * (12 % D::F32Vec::LEN) + (12 / D::F32Vec::LEN)]);
-    v13.store_array(&mut data[row_stride * (13 % D::F32Vec::LEN) + (13 / D::F32Vec::LEN)]);
-    v14.store_array(&mut data[row_stride * (14 % D::F32Vec::LEN) + (14 / D::F32Vec::LEN)]);
-    v15.store_array(&mut data[row_stride * (15 % D::F32Vec::LEN) + (15 / D::F32Vec::LEN)]);
 }
 
+#[allow(clippy::excessive_precision)]
 #[inline(always)]
 pub(super) fn do_idct_16_trh<D: SimdDescriptor>(
     d: D,
@@ -316,41 +382,10 @@ pub(super) fn do_idct_16_trh<D: SimdDescriptor>(
     let row_stride = 8 / D::F32Vec::LEN;
     assert!(data.len() > 15 * row_stride);
     const { assert!(8usize.is_multiple_of(D::F32Vec::LEN)) };
-    let mut v0 = D::F32Vec::load_array(d, &data[row_stride * 0]);
-    let mut v1 = D::F32Vec::load_array(d, &data[row_stride * 2]);
-    let mut v2 = D::F32Vec::load_array(d, &data[row_stride * 4]);
-    let mut v3 = D::F32Vec::load_array(d, &data[row_stride * 6]);
-    let mut v4 = D::F32Vec::load_array(d, &data[row_stride * 8]);
-    let mut v5 = D::F32Vec::load_array(d, &data[row_stride * 10]);
-    let mut v6 = D::F32Vec::load_array(d, &data[row_stride * 12]);
-    let mut v7 = D::F32Vec::load_array(d, &data[row_stride * 14]);
-    let mut v8 = D::F32Vec::load_array(d, &data[row_stride * 1]);
-    let mut v9 = D::F32Vec::load_array(d, &data[row_stride * 3]);
-    let mut v10 = D::F32Vec::load_array(d, &data[row_stride * 5]);
-    let mut v11 = D::F32Vec::load_array(d, &data[row_stride * 7]);
-    let mut v12 = D::F32Vec::load_array(d, &data[row_stride * 9]);
-    let mut v13 = D::F32Vec::load_array(d, &data[row_stride * 11]);
-    let mut v14 = D::F32Vec::load_array(d, &data[row_stride * 13]);
-    let mut v15 = D::F32Vec::load_array(d, &data[row_stride * 15]);
-    (
-        v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-    ) = idct_16(
-        d, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+    const INDICES: [usize; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
+    split_idct_16!(
+        d,
+        |i| D::F32Vec::load_array(d, &data[row_stride * INDICES[i]]),
+        |i, v| v.store_array(&mut data[row_stride * i])
     );
-    v0.store_array(&mut data[row_stride * 0]);
-    v1.store_array(&mut data[row_stride * 1]);
-    v2.store_array(&mut data[row_stride * 2]);
-    v3.store_array(&mut data[row_stride * 3]);
-    v4.store_array(&mut data[row_stride * 4]);
-    v5.store_array(&mut data[row_stride * 5]);
-    v6.store_array(&mut data[row_stride * 6]);
-    v7.store_array(&mut data[row_stride * 7]);
-    v8.store_array(&mut data[row_stride * 8]);
-    v9.store_array(&mut data[row_stride * 9]);
-    v10.store_array(&mut data[row_stride * 10]);
-    v11.store_array(&mut data[row_stride * 11]);
-    v12.store_array(&mut data[row_stride * 12]);
-    v13.store_array(&mut data[row_stride * 13]);
-    v14.store_array(&mut data[row_stride * 14]);
-    v15.store_array(&mut data[row_stride * 15]);
 }

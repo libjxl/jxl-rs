@@ -43,9 +43,9 @@ fn bench_idct2d<D: SimdDescriptor>(d: D, c: &mut BenchmarkGroup<'_, impl Measure
     run!(idct2d_32_16, "32x16", 32 * 16);
     run!(idct2d_16_32, "16x32", 16 * 32);
     run!(idct2d_32_32, "32x32", 32 * 32);
-    run!(idct2d_64_32, "64x32", 64 * 32);
-    run!(idct2d_32_64, "32x64", 32 * 64);
-    run!(idct2d_64_64, "64x64", 64 * 64);
+    run!(idct2d_64_32, "64x32", 64 * 32, scratch);
+    run!(idct2d_32_64, "32x64", 32 * 64, scratch);
+    run!(idct2d_64_64, "64x64", 64 * 64, scratch);
     run!(idct2d_128_64, "128x64", 128 * 64, scratch);
     run!(idct2d_64_128, "64x128", 64 * 128, scratch);
     run!(idct2d_128_128, "128x128", 128 * 128, scratch);

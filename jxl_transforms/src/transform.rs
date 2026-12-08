@@ -449,21 +449,21 @@ pub fn transform_to_pixels_impl<D: SimdDescriptor>(
             #[inline(always)]
             |_| {
                 reinterpreting_dct2d_8_8(d, &mut lf[..64], transform_buffer);
-                idct2d_64_64(d, &mut transform_buffer[0..4096]);
+                idct2d_64_64(d, &mut transform_buffer[0..4096], idct_scratch);
             },
         ),
         HfTransformType::DCT64X32 => d.call(
             #[inline(always)]
             |_| {
                 reinterpreting_dct2d_8_4(d, &mut lf[..32], transform_buffer);
-                idct2d_64_32(d, &mut transform_buffer[0..2048]);
+                idct2d_64_32(d, &mut transform_buffer[0..2048], idct_scratch);
             },
         ),
         HfTransformType::DCT32X64 => d.call(
             #[inline(always)]
             |_| {
                 reinterpreting_dct2d_4_8(d, &mut lf[..32], transform_buffer);
-                idct2d_32_64(d, &mut transform_buffer[0..2048]);
+                idct2d_32_64(d, &mut transform_buffer[0..2048], idct_scratch);
             },
         ),
         HfTransformType::DCT128X128 => d.call(
