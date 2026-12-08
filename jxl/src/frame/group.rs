@@ -4,9 +4,9 @@
 // license that can be found in the LICENSE file.
 
 use jxl_simd::{F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, simd_function};
-use jxl_transforms::IdctLargeScratch;
 use jxl_transforms::transform::*;
 use jxl_transforms::transform_map::*;
+use jxl_transforms::{IdctLargeScratch, lf_only_to_out};
 use num_traits::Float;
 
 use crate::bit_reader::BitReader;
@@ -524,6 +524,93 @@ fn copy_lf_rows<const XS: usize>(
     }
 }
 
+#[inline(always)]
+fn copy_lf_block(
+    xs: usize,
+    ys: usize,
+    lf: &mut [f32],
+    rect: &ImageRect<f32>,
+    x0: usize,
+    y0: usize,
+) {
+    match (xs, ys) {
+        (1, 1) => lf[0] = rect.row(y0)[x0],
+        (1, _) => copy_lf_rows::<1>(lf, rect, x0, y0, ys),
+        (2, _) => copy_lf_rows::<2>(lf, rect, x0, y0, ys),
+        (4, _) => copy_lf_rows::<4>(lf, rect, x0, y0, ys),
+        (8, _) => copy_lf_rows::<8>(lf, rect, x0, y0, ys),
+        (16, _) => copy_lf_rows::<16>(lf, rect, x0, y0, ys),
+        (32, _) => copy_lf_rows::<32>(lf, rect, x0, y0, ys),
+        _ => unreachable!(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn prepare_lf_only(
+    c: usize,
+    xs: usize,
+    ys: usize,
+    x0: usize,
+    y0: usize,
+    cc_mul: Option<f32>,
+    lf_rects: &[ImageRect<f32>; 3],
+    lf: &mut [f32],
+) {
+    if let Some(cc_mul) = cc_mul {
+        let rect_c = &lf_rects[c];
+        let rect_y = &lf_rects[1];
+        if xs == 1 && ys == 1 {
+            lf[0] = rect_c.row(y0)[x0] - cc_mul * rect_y.row(y0)[x0];
+        } else {
+            for y in 0..ys {
+                let rc = &rect_c.row(y0 + y)[x0..x0 + xs];
+                let ry = &rect_y.row(y0 + y)[x0..x0 + xs];
+                let dst = &mut lf[y * xs..(y + 1) * xs];
+                for x in 0..xs {
+                    dst[x] = rc[x] - cc_mul * ry[x];
+                }
+            }
+        }
+    } else {
+        copy_lf_block(xs, ys, lf, &lf_rects[c], x0, y0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn transform_lf_only_channel<D: SimdDescriptor>(
+    d: D,
+    c: usize,
+    xs: usize,
+    ys: usize,
+    x0: usize,
+    y0: usize,
+    cc_mul: Option<f32>,
+    lf_rects: &[ImageRect<f32>; 3],
+    scratch: &mut [f32],
+    pixels: &mut [Image<f32>; 3],
+    downsampled_rect: Rect,
+) {
+    let (lf, tmp) = scratch.split_at_mut(64);
+    prepare_lf_only(c, xs, ys, x0, y0, cc_mul, lf_rects, lf);
+    if let Some(cc_mul) = cc_mul {
+        let (out_img, y_img) = if c == 0 {
+            let (p0, rest) = pixels.split_at_mut(1);
+            (&mut p0[0], &rest[0])
+        } else {
+            let (head, p2) = pixels.split_at_mut(2);
+            (&mut p2[0], &head[1])
+        };
+        let mut out_rect = out_img.get_rect_mut(downsampled_rect);
+        let y_rect = y_img.get_rect(downsampled_rect);
+        lf_only_to_out(d, xs, ys, lf, tmp, &mut out_rect, Some((cc_mul, &y_rect)));
+    } else {
+        let mut out_rect = pixels[c].get_rect_mut(downsampled_rect);
+        lf_only_to_out(d, xs, ys, lf, tmp, &mut out_rect, None);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
@@ -560,14 +647,34 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
         (sbx[1] << hshift[1]) == bx && (sby[1] << vshift[1]) == by,
         (sbx[2] << hshift[2]) == bx && (sby[2] << vshift[2]) == by,
     ];
-    let dc_only = [
-        num_blocks == 1 && nz[0] == 0 && (nz[1] == 0 || x_cc_mul == 0.0),
-        num_blocks == 1 && nz[1] == 0,
-        num_blocks == 1 && nz[2] == 0 && (nz[1] == 0 || b_cc_mul == 0.0),
-    ];
-    if !dc_only[0] || !dc_only[1] || !dc_only[2] {
+    let has_zero = nz[0] == 0 || nz[1] == 0 || nz[2] == 0;
+    let xs = covered_blocks_x(transform_type) as usize;
+    let ys = covered_blocks_y(transform_type) as usize;
+    let (skip_ac, has_cfl) = if has_zero && xs <= 8 && ys <= 8 {
+        let has_cfl = [
+            nz[1] > 0 && x_cc_mul != 0.0,
+            false,
+            nz[1] > 0 && b_cc_mul != 0.0,
+        ];
+        let same_y = [
+            active[1] && hshift[0] == hshift[1] && vshift[0] == vshift[1],
+            true,
+            active[1] && hshift[2] == hshift[1] && vshift[2] == vshift[1],
+        ];
+        (
+            [
+                nz[0] == 0 && (!has_cfl[0] || same_y[0]),
+                nz[1] == 0,
+                nz[2] == 0 && (!has_cfl[2] || same_y[2]),
+            ],
+            has_cfl,
+        )
+    } else {
+        ([false; 3], [false; 3])
+    };
+    if !skip_ac[0] || !skip_ac[1] || !skip_ac[2] {
         for (c, b) in transform_buffer.iter_mut().enumerate() {
-            if active[c] && !dc_only[c] && b.len() < num_coeffs {
+            if active[c] && !skip_ac[c] && b.len() < num_coeffs {
                 b.resize(num_coeffs, 0.0);
             }
         }
@@ -588,11 +695,9 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
             transform_buffer,
             active,
             nz,
-            dc_only,
+            skip_ac,
         );
     }
-    let xs = covered_blocks_x(transform_type) as usize;
-    let ys = covered_blocks_y(transform_type) as usize;
     for c in [1, 0, 2] {
         if !active[c] {
             continue;
@@ -604,29 +709,34 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
             ),
             size: block_rect.size,
         };
-        if dc_only[c] {
-            let dc = lf_rects[c].row(sby[c])[sbx[c]];
-            let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
-            let row_val = [dc; 8];
-            for i in 0..8 {
-                output_rect.row(i)[..8].copy_from_slice(&row_val);
+        if skip_ac[c] {
+            if num_blocks == 1 && !has_cfl[c] {
+                let dc = lf_rects[c].row(sby[c])[sbx[c]];
+                let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
+                let row_val = [dc; 8];
+                for i in 0..8 {
+                    output_rect.row(i)[..8].copy_from_slice(&row_val);
+                }
+                continue;
             }
+            let cc_mul = has_cfl[c].then_some(if c == 0 { x_cc_mul } else { b_cc_mul });
+            transform_lf_only_channel(
+                d,
+                c,
+                xs,
+                ys,
+                sbx[c],
+                sby[c],
+                cc_mul,
+                lf_rects,
+                scratch,
+                pixels,
+                downsampled_rect,
+            );
             continue;
         }
         let lf = &mut scratch[..];
-        let rect = &lf_rects[c];
-        let x0 = sbx[c];
-        let y0 = sby[c];
-        match (xs, ys) {
-            (1, 1) => lf[0] = rect.row(y0)[x0],
-            (1, _) => copy_lf_rows::<1>(lf, rect, x0, y0, ys),
-            (2, _) => copy_lf_rows::<2>(lf, rect, x0, y0, ys),
-            (4, _) => copy_lf_rows::<4>(lf, rect, x0, y0, ys),
-            (8, _) => copy_lf_rows::<8>(lf, rect, x0, y0, ys),
-            (16, _) => copy_lf_rows::<16>(lf, rect, x0, y0, ys),
-            (32, _) => copy_lf_rows::<32>(lf, rect, x0, y0, ys),
-            _ => unreachable!(),
-        }
+        copy_lf_block(xs, ys, lf, &lf_rects[c], sbx[c], sby[c]);
         let tb = &mut transform_buffer[c][..];
         let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
         transform_to_pixels_impl(

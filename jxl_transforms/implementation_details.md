@@ -52,6 +52,9 @@ For the IDCT:
 - 2D IDCTs (`>= 8x8`) write the final column-IDCT pass straight into the
   destination `plane_buffer::ImageRectMut<f32>`, avoiding a separate block-copy
   pass.
+- Zero-AC channels up to `64x64` (including Chroma-from-Luma-only channels)
+  bypass the full 2D IDCT via separable 1D LF upsampling with mirror symmetry
+  in `src/lf_upsample.rs` (`lf_only_to_out`).
 
 ## 2d transforms
 The code is written to minimize transposition cost while still ensuring we load
