@@ -96,6 +96,9 @@ impl Rect {
     }
 
     pub fn intersects(&self, other: &Rect) -> bool {
+        if self.size.0 == 0 || self.size.1 == 0 || other.size.0 == 0 || other.size.1 == 0 {
+            return false;
+        }
         let end_x = |r: &Rect| r.origin.0 as u128 + r.size.0 as u128;
         let end_y = |r: &Rect| r.origin.1 as u128 + r.size.1 as u128;
         end_x(self) > other.origin.0 as u128

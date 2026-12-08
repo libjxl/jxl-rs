@@ -105,6 +105,24 @@ fn rect_intersects() {
     assert!(!r1.intersects(&r3)); // touch at boundary
     assert!(!r3.intersects(&r1));
     assert!(!r1.intersects(&r4));
+
+    let empty_inside = Rect {
+        origin: (5, 5),
+        size: (0, 0),
+    };
+    let empty_w = Rect {
+        origin: (5, 5),
+        size: (0, 4),
+    };
+    let empty_h = Rect {
+        origin: (5, 5),
+        size: (4, 0),
+    };
+    for empty in [empty_inside, empty_w, empty_h] {
+        assert!(!r1.intersects(&empty));
+        assert!(!empty.intersects(&r1));
+        assert!(!empty.intersects(&empty));
+    }
 }
 
 fn f64_conversions<T: ImageDataType + Eq + for<'a> Arbitrary<'a>>() {
