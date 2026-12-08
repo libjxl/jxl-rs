@@ -221,7 +221,7 @@ impl RawImageBuffer {
             return Ok(RawImageBuffer::empty());
         }
         // These limits let us not worry about overflows.
-        if bytes_per_row as u64 >= i64::MAX as u64 / 4 || num_rows as u64 >= i64::MAX as u64 / 4 {
+        if bytes_per_row >= isize::MAX as usize / 4 || num_rows >= isize::MAX as usize / 4 {
             return Err(ImageError::SizeTooLarge(bytes_per_row, num_rows));
         }
         let bytes_between_rows = bytes_per_row.next_multiple_of(MAX_IMAGE_ALIGN);

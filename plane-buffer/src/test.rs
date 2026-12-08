@@ -15,6 +15,14 @@ fn huge_image() {
         Image::<f32>::new((huge_width, 1)),
         Err(ImageError::SizeTooLarge(_, 1))
     ));
+    assert!(matches!(
+        Image::<u8>::new((usize::MAX - 2, 1)),
+        Err(ImageError::SizeTooLarge(_, 1))
+    ));
+    assert!(matches!(
+        Image::<u8>::new((1, usize::MAX - 2)),
+        Err(ImageError::SizeTooLarge(1, _))
+    ));
 }
 
 #[test]
