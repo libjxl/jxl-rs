@@ -68,11 +68,19 @@ pub struct PassState {
 
 use crate::util::{CacheLine, SharedSnapshot};
 
+#[derive(Default)]
+struct HfGroupCoefficients {
+    coeffs: Vec<CacheLine>,
+    /// Per-block 3-bit mask tracking which channels have had any nonzero AC coefficient
+    /// decoded across incremental passes (bit `c` set iff channel `c` had `nonzeros > 0`).
+    nonzeros_mask: Vec<u8>,
+}
+
 pub struct HfGlobalState {
     num_histograms: u32,
     passes: Vec<PassState>,
     dequant_matrices: DequantMatrices,
-    hf_coefficients: Vec<Mutex<Vec<CacheLine>>>,
+    hf_coefficients: Vec<Mutex<HfGroupCoefficients>>,
     use_i16: bool,
 }
 

@@ -835,14 +835,17 @@ pub fn decode_vardct_group(
         !hf_global.hf_coefficients.is_empty() && pass_info.len() < hf_global.passes.len();
     let mut locked_coeffs = if is_multi_pass {
         let mut guard = hf_global.hf_coefficients[group].try_lock().unwrap();
-        if guard.is_empty() {
+        if guard.coeffs.is_empty() {
             let num_cache_lines = if use_i16 {
                 num_cache_lines_for::<i16>(GROUP_DIM * GROUP_DIM * 3)
             } else {
                 num_cache_lines_for::<i32>(GROUP_DIM * GROUP_DIM * 3)
             };
-            guard.try_reserve_exact(num_cache_lines)?;
-            guard.resize(num_cache_lines, CacheLine::default());
+            guard.coeffs.try_reserve_exact(num_cache_lines)?;
+            guard.coeffs.resize(num_cache_lines, CacheLine::default());
+            let num_group_blocks = block_group_rect.size.0 * block_group_rect.size.1;
+            guard.nonzeros_mask.try_reserve_exact(num_group_blocks)?;
+            guard.nonzeros_mask.resize(num_group_blocks, 0);
         }
         Some(guard)
     } else {
@@ -930,9 +933,26 @@ pub fn decode_vardct_group(
                 (sbx[2] << hshift[2]) == bx && (sby[2] << vshift[2]) == by,
             ];
 
+            let block_idx = by * block_group_rect.size.0 + bx;
+            let mut block_nonzeros = match &locked_coeffs {
+                Some(locked) => {
+                    let mask = locked.nonzeros_mask[block_idx];
+                    [
+                        (mask & 1) as usize,
+                        ((mask >> 1) & 1) as usize,
+                        ((mask >> 2) & 1) as usize,
+                    ]
+                }
+                None => [0; 3],
+            };
+
             let (mut coeffs, offset) = match &mut locked_coeffs {
                 Some(locked) => (
-                    CoeffsMut::from_cachelines(&mut locked[..], use_i16, GROUP_DIM * GROUP_DIM),
+                    CoeffsMut::from_cachelines(
+                        &mut locked.coeffs[..],
+                        use_i16,
+                        GROUP_DIM * GROUP_DIM,
+                    ),
                     coeffs_offset,
                 ),
                 None => (
@@ -940,8 +960,6 @@ pub fn decode_vardct_group(
                     0,
                 ),
             };
-
-            let mut block_nonzeros = if is_multi_pass { [1; 3] } else { [0; 3] };
 
             for PassInfo {
                 histogram_index,
@@ -1041,6 +1059,11 @@ pub fn decode_vardct_group(
                     dequant_matrices,
                     block_nonzeros,
                 )?;
+            }
+            if let Some(locked) = &mut locked_coeffs {
+                locked.nonzeros_mask[block_idx] = u8::from(block_nonzeros[0] > 0)
+                    | (u8::from(block_nonzeros[1] > 0) << 1)
+                    | (u8::from(block_nonzeros[2] > 0) << 2);
             }
             if is_multi_pass {
                 coeffs_offset += num_coeffs;

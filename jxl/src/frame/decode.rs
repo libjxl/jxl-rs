@@ -17,7 +17,7 @@ use super::modular::{
 };
 use super::quant_weights::DequantMatrices;
 use super::quantizer::{LfQuantFactors, QuantizerParams};
-use super::{HfMetaSplitter, HfMetaViews, LfImageSplitter};
+use super::{HfGroupCoefficients, HfMetaSplitter, HfMetaViews, LfImageSplitter};
 use crate::bit_reader::BitReader;
 use crate::entropy_coding::decode::Histograms;
 use crate::error::{Error, Result};
@@ -645,7 +645,7 @@ impl Frame {
                 vec![]
             } else {
                 (0..self.header.num_groups())
-                    .map(|_| Ok(Mutex::new(Vec::new())))
+                    .map(|_| Ok(Mutex::new(HfGroupCoefficients::default())))
                     .collect::<Result<_>>()?
             };
 
