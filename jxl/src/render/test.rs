@@ -15,7 +15,7 @@ use super::{
 use crate::api::{Endianness, JxlColorType, JxlDataFormat, JxlOutputBuffer};
 use crate::error::Result;
 use crate::headers::Orientation;
-use crate::image::{BufferRecycler, DataTypeTag, Image, ImageDataType, Rect};
+use crate::image::{BufferRecycler, DataTypeTag, Image, ImageDataType, ImageTestExt, Rect};
 use crate::render::SimpleRenderPipeline;
 use crate::render::buffer_splitter::BufferSplitter;
 use crate::util::ShiftRightCeil;
@@ -115,9 +115,6 @@ fn make_and_run_simple_pipeline_impl<InputT: ImageDataType, OutputT: ImageDataTy
             endianness: Endianness::native(),
         },
         DataTypeTag::F32 => JxlDataFormat::f32(),
-        DataTypeTag::F16 => JxlDataFormat::F16 {
-            endianness: Endianness::native(),
-        },
         _ => unimplemented!("unsupported data type"),
     };
 

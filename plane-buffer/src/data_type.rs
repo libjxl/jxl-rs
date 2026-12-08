@@ -5,8 +5,6 @@
 
 use std::fmt::Debug;
 
-use jxl_simd::{I32SimdVec, SimdDescriptor};
-
 mod private {
     pub trait Sealed {}
 }
@@ -20,7 +18,6 @@ pub enum DataTypeTag {
     I8,
     I16,
     I32,
-    F16,
     F64,
 }
 
@@ -30,7 +27,7 @@ impl DataTypeTag {
     pub const fn size(&self) -> usize {
         match self {
             DataTypeTag::U8 | DataTypeTag::I8 => 1,
-            DataTypeTag::U16 | DataTypeTag::F16 | DataTypeTag::I16 => 2,
+            DataTypeTag::U16 | DataTypeTag::I16 => 2,
             DataTypeTag::U32 | DataTypeTag::F32 | DataTypeTag::I32 => 4,
             DataTypeTag::F64 => 8,
         }
@@ -42,7 +39,6 @@ const _: () = {
     assert!(std::mem::size_of::<u8>() == DataTypeTag::U8.size());
     assert!(std::mem::size_of::<i16>() == DataTypeTag::I16.size());
     assert!(std::mem::size_of::<u16>() == DataTypeTag::U16.size());
-    assert!(std::mem::size_of::<crate::util::f16>() == DataTypeTag::F16.size());
     assert!(std::mem::size_of::<i32>() == DataTypeTag::I32.size());
     assert!(std::mem::size_of::<u32>() == DataTypeTag::U32.size());
     assert!(std::mem::size_of::<f32>() == DataTypeTag::F32.size());
@@ -61,8 +57,6 @@ pub unsafe trait ImageDataType:
 
     fn from_f64(f: f64) -> Self;
     fn to_f64(self) -> f64;
-    #[cfg(test)]
-    fn random<R: rand::Rng>(rng: &mut R) -> Self;
 
     #[inline(always)]
     fn cast_slice(bytes: &[u8]) -> &[Self] {
@@ -89,32 +83,6 @@ pub unsafe trait ImageDataType:
     }
 }
 
-#[cfg(test)]
-macro_rules! type_min {
-    (f32) => {
-        0.0f32
-    };
-    (f64) => {
-        0.0f64
-    };
-    ($ty: ty) => {
-        <$ty>::MIN
-    };
-}
-
-#[cfg(test)]
-macro_rules! type_max {
-    (f32) => {
-        1.0f32
-    };
-    (f64) => {
-        1.0f64
-    };
-    ($ty: ty) => {
-        <$ty>::MAX
-    };
-}
-
 macro_rules! impl_image_data_type {
     ($ty: ident, $id: ident) => {
         impl private::Sealed for $ty {}
@@ -127,13 +95,6 @@ macro_rules! impl_image_data_type {
             fn to_f64(self) -> f64 {
                 self as f64
             }
-            #[cfg(test)]
-            fn random<R: rand::Rng>(rng: &mut R) -> Self {
-                use rand::distr::{Distribution, Uniform};
-                let min = type_min!($ty);
-                let max = type_max!($ty);
-                Uniform::new_inclusive(min, max).unwrap().sample(rng)
-            }
         }
     };
 }
@@ -145,73 +106,4 @@ impl_image_data_type!(f32, F32);
 impl_image_data_type!(i8, I8);
 impl_image_data_type!(i16, I16);
 impl_image_data_type!(i32, I32);
-
-// Meant to be used by the simple render pipeline and in general for
-// testing purposes.
 impl_image_data_type!(f64, F64);
-
-impl private::Sealed for crate::util::f16 {}
-// SAFETY: f16 is a bag-of-bits type (transparent wrapper around u16).
-unsafe impl ImageDataType for crate::util::f16 {
-    const DATA_TYPE_ID: DataTypeTag = DataTypeTag::F16;
-    fn from_f64(f: f64) -> crate::util::f16 {
-        crate::util::f16::from_f64(f)
-    }
-    fn to_f64(self) -> f64 {
-        crate::util::f16::to_f64(self)
-    }
-    #[cfg(test)]
-    fn random<R: rand::Rng>(rng: &mut R) -> Self {
-        use rand::distr::{Distribution, Uniform};
-        Self::from_f64(Uniform::new(0.0f32, 1.0f32).unwrap().sample(rng) as f64)
-    }
-}
-
-/// Signed integer sample/coefficient storage type (`i16` or `i32`), shared across
-/// modular channels, clustered entropy decoding, and VarDCT coefficient buffers.
-pub(crate) trait SignedSample: ImageDataType + Into<i32> {
-    fn from_i32(v: i32) -> Self;
-
-    #[inline(always)]
-    fn to_i32(self) -> i32 {
-        self.into()
-    }
-
-    fn wrapping_add_assign(&mut self, val: i32);
-
-    fn load_simd<D: SimdDescriptor>(slice: &[Self], d: D, offset: usize) -> D::I32Vec;
-}
-
-impl SignedSample for i32 {
-    #[inline(always)]
-    fn from_i32(v: i32) -> Self {
-        v
-    }
-
-    #[inline(always)]
-    fn wrapping_add_assign(&mut self, val: i32) {
-        *self = self.wrapping_add(val);
-    }
-
-    #[inline(always)]
-    fn load_simd<D: SimdDescriptor>(slice: &[i32], d: D, offset: usize) -> D::I32Vec {
-        D::I32Vec::load(d, &slice[offset..])
-    }
-}
-
-impl SignedSample for i16 {
-    #[inline(always)]
-    fn from_i32(v: i32) -> Self {
-        v as i16
-    }
-
-    #[inline(always)]
-    fn wrapping_add_assign(&mut self, val: i32) {
-        *self = self.wrapping_add(val as i16);
-    }
-
-    #[inline(always)]
-    fn load_simd<D: SimdDescriptor>(slice: &[i16], d: D, offset: usize) -> D::I32Vec {
-        D::I32Vec::load_from_i16(d, &slice[offset..])
-    }
-}

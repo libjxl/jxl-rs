@@ -144,7 +144,10 @@ impl SimpleRenderPipeline {
 }
 
 fn clone_images<T: ImageDataType>(images: &[Image<T>]) -> Result<Vec<Image<T>>> {
-    images.iter().map(|x| x.try_clone()).collect()
+    Ok(images
+        .iter()
+        .map(|x| x.try_clone())
+        .collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
 impl RenderPipeline for SimpleRenderPipeline {
@@ -158,7 +161,7 @@ impl RenderPipeline for SimpleRenderPipeline {
                 let ysize = shared.input_size.1.shrc(x.downsample.1);
                 Image::new((xsize, ysize))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
 
         Ok(Self {
             shared,

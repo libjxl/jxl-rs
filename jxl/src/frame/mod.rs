@@ -93,7 +93,7 @@ impl ReferenceFrame {
     ) -> Result<Self> {
         let frame = (0..num_channels)
             .map(|_| Image::new((width, height)))
-            .collect::<Result<_>>()?;
+            .collect::<std::result::Result<_, _>>()?;
         Ok(Self {
             frame,
             saved_before_color_transform,
@@ -107,6 +107,7 @@ impl ReferenceFrame {
         num_channels: usize,
         saved_before_color_transform: bool,
     ) -> Result<Self> {
+        use crate::image::ImageTestExt;
         let frame = (0..num_channels)
             .map(|_| Image::new_random((width, height), &mut rng))
             .collect::<Result<_>>()?;

@@ -7,9 +7,7 @@ use std::alloc::{Layout, alloc, alloc_zeroed, dealloc};
 use std::fmt::Debug;
 use std::ptr::null_mut;
 
-use super::Rect;
-use crate::error::{Error, Result};
-use crate::util::tracing_wrappers::*;
+use super::{ImageError, Rect, Result};
 
 /// Maximum alignment of any `ImageDataType` (8 bytes for `f64`/`u64`).
 /// Using `MAX_IMAGE_ALIGN` instead of `CACHE_LINE_BYTE_SIZE` (64) for allocation alignment
@@ -47,6 +45,7 @@ unsafe impl Send for RawImageBuffer {}
 unsafe impl Sync for RawImageBuffer {}
 
 impl RawImageBuffer {
+    #[inline(always)]
     pub(super) fn check_vals(num_rows: usize, bytes_per_row: usize, bytes_between_rows: usize) {
         if num_rows > 0 {
             assert!(bytes_per_row > 0);
@@ -79,9 +78,7 @@ impl RawImageBuffer {
     /// - `buf` must be valid for reads for all accessible bytes.
     /// - The bytes in these ranges must not be accessed as long as the returned `Self` is in scope.
     /// - All the bytes in those ranges (and in between) must be part of the same allocated object.
-    ///
-    /// Note: these safety requirements match those of JxlOutputBuffer::new_from_ptr, except we
-    /// only request validity for reads.
+    #[inline(always)]
     pub(super) unsafe fn new_from_ptr(
         buf: *mut u8,
         num_rows: usize,
@@ -99,6 +96,7 @@ impl RawImageBuffer {
         }
     }
 
+    #[inline(always)]
     fn empty() -> Self {
         // Safety note: the safety invariant is trivially verified.
         RawImageBuffer {
@@ -167,6 +165,7 @@ impl RawImageBuffer {
 
     /// Extracts a sub-rectangle from this buffer. Rectangle coordinates are in bytes.
     /// Safety note: the returned RawImageBuffer retains the same kind of access (read or write) as `self`.
+    #[inline(always)]
     pub(super) fn rect(&self, rect: Rect) -> Self {
         if rect.size.0 == 0 || rect.size.1 == 0 {
             return Self::empty();
@@ -186,11 +185,21 @@ impl RawImageBuffer {
             self.buf
                 .add(rect.origin.1 * self.bytes_between_rows + rect.origin.0)
         };
-        // SAFETY: Thanks to the check above, all the bytes accessible from `buf` at the
-        // appropriate ranges are a subset of the ones accessible from `self.buf` at the
-        // correct ranges for `self`. Thus, the safety invariant of `self` ensures that
-        // the safety preconditions of this call are satisfied.
-        unsafe { Self::new_from_ptr(start_ptr, rect.size.1, rect.size.0, self.bytes_between_rows) }
+        // Safety note: `self`'s safety invariant guarantees `self.bytes_per_row <= self.bytes_between_rows`
+        // and `(self.num_rows - 1) * self.bytes_between_rows + self.bytes_per_row <= isize::MAX`.
+        // Combined with the bounds checks above (`rect.size.0 > 0`, `rect.size.1 > 0`,
+        // `rect.origin.0 + rect.size.0 <= self.bytes_per_row`, and
+        // `rect.origin.1 + rect.size.1 <= self.num_rows`), every accessible byte of the sub-rect is
+        // a subset of `self`'s accessible bytes, and `check_vals` holds without overflow.
+        if cfg!(debug_assertions) {
+            Self::check_vals(rect.size.1, rect.size.0, self.bytes_between_rows);
+        }
+        Self {
+            buf: start_ptr,
+            bytes_per_row: rect.size.0,
+            num_rows: rect.size.1,
+            bytes_between_rows: self.bytes_between_rows,
+        }
     }
 
     /// Returns zeroed memory if `copy_from` is `None`, otherwise it returns memory initialized
@@ -207,32 +216,30 @@ impl RawImageBuffer {
         copy_from: Option<&RawImageBuffer>,
     ) -> Result<RawImageBuffer> {
         let (bytes_per_row, num_rows) = byte_size;
-        // To simplify modular transform logic, we allow empty images, because some modular
-        // meta-images can have 0 bytes_per_row or num_rows (e.g. delta-palette, reference property image).
+        // Allow empty images (0 bytes_per_row or 0 num_rows).
         if bytes_per_row == 0 || num_rows == 0 {
             return Ok(RawImageBuffer::empty());
         }
         // These limits let us not worry about overflows.
         if bytes_per_row as u64 >= i64::MAX as u64 / 4 || num_rows as u64 >= i64::MAX as u64 / 4 {
-            return Err(Error::ImageSizeTooLarge(bytes_per_row, num_rows));
+            return Err(ImageError::SizeTooLarge(bytes_per_row, num_rows));
         }
-        debug!("trying to allocate image");
         let bytes_between_rows = bytes_per_row.next_multiple_of(MAX_IMAGE_ALIGN);
         // Note: matches RawImageBuffer::minimum_allocation_size.
         let Some(allocation_len) = (num_rows - 1)
             .checked_mul(bytes_between_rows)
             .and_then(|x| x.checked_add(bytes_per_row))
         else {
-            return Err(Error::ImageSizeTooLarge(bytes_per_row, num_rows));
+            return Err(ImageError::SizeTooLarge(bytes_per_row, num_rows));
         };
         assert_ne!(allocation_len, 0);
         let layout = Layout::from_size_align(allocation_len, MAX_IMAGE_ALIGN)
-            .map_err(|_| Error::ImageSizeTooLarge(bytes_per_row, num_rows))?;
+            .map_err(|_| ImageError::SizeTooLarge(bytes_per_row, num_rows))?;
         let memory = if let Some(src) = copy_from {
             // SAFETY: we just checked that allocation_len is not 0.
             let memory = unsafe { alloc(layout) };
             if memory.is_null() {
-                return Err(Error::ImageOutOfMemory(bytes_per_row, num_rows));
+                return Err(ImageError::OutOfMemory(bytes_per_row, num_rows));
             }
             assert_eq!(src.byte_size(), byte_size);
             assert_eq!(src.bytes_per_row, bytes_per_row);
@@ -248,7 +255,7 @@ impl RawImageBuffer {
             // SAFETY: we just checked that allocation_len is not 0.
             let memory = unsafe { alloc_zeroed(layout) };
             if memory.is_null() {
-                return Err(Error::ImageOutOfMemory(bytes_per_row, num_rows));
+                return Err(ImageError::OutOfMemory(bytes_per_row, num_rows));
             }
             memory
         };

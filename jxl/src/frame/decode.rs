@@ -267,7 +267,7 @@ impl Frame {
             Some(
                 (0..num_ref_channels)
                     .map(|_| Image::new(sz))
-                    .collect::<Result<Vec<_>>>()?,
+                    .collect::<std::result::Result<Vec<_>, _>>()?,
             )
         } else {
             None

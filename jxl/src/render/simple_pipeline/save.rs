@@ -154,7 +154,7 @@ mod test {
     use super::*;
     use crate::api::JxlColorType;
     use crate::headers::Orientation;
-    use crate::image::Rect;
+    use crate::image::{ImageTestExt, Rect};
     use crate::render::buffer_splitter::OutputChannelSplitter;
     use crate::tests::assert_close;
 

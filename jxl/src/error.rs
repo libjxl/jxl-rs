@@ -306,4 +306,13 @@ impl Error {
     }
 }
 
+impl From<plane_buffer::ImageError> for Error {
+    fn from(e: plane_buffer::ImageError) -> Self {
+        match e {
+            plane_buffer::ImageError::OutOfMemory(w, h) => Error::ImageOutOfMemory(w, h),
+            plane_buffer::ImageError::SizeTooLarge(w, h) => Error::ImageSizeTooLarge(w, h),
+        }
+    }
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
