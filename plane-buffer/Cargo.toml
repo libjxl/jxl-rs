@@ -12,9 +12,13 @@ license = "BSD-3-Clause"
 rust-version.workspace = true
 
 [dependencies]
+shuttle = { version = "0.9", optional = true }
 
 [dev-dependencies]
 arbtest = "0.3.2"
+
+[features]
+shuttle = ["dep:shuttle"]
 
 [lints]
 workspace = true

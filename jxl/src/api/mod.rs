@@ -32,7 +32,7 @@ use crate::error::Result;
 use crate::headers::FileHeader;
 pub use crate::headers::image_metadata::Orientation;
 use crate::image::Rect;
-pub use crate::image::{JxlOutputBuffer, JxlOutputTransform};
+pub use crate::image::{JxlOutputBuffer, JxlOutputTransform, RawImageRectMut};
 use crate::util::ShiftRightCeil;
 
 /// Events emitted by [`JxlDecoder::process`] as decoding progresses.

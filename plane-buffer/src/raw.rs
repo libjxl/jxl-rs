@@ -206,6 +206,12 @@ impl<'a> RawImageRectMut<'a> {
     }
 
     #[inline(always)]
+    pub fn row_ref(&self, row: usize) -> &[u8] {
+        // SAFETY: we have shared access to the accessible bytes of `self.data`.
+        unsafe { self.data.row(row) }
+    }
+
+    #[inline(always)]
     pub fn rect_mut(&'_ mut self, rect: Rect) -> RawImageRectMut<'_> {
         Self {
             // Safety note: we are lending ownership to the returned RawImageRectMut, and Rust's
@@ -220,7 +226,7 @@ impl<'a> RawImageRectMut<'a> {
     /// # Safety
     /// The caller must guarantee that there are no outstanding borrows overlapping `rect`.
     #[inline(always)]
-    pub unsafe fn rect_unchecked(&self, rect: Rect) -> RawImageRectMut<'_> {
+    pub(crate) unsafe fn rect_unchecked(&self, rect: Rect) -> RawImageRectMut<'_> {
         // Safety note: the return value borrows from `self`, and the caller guarantees that the
         // region identified by `rect` does not overlap with any other outstanding borrows, so we
         // have exclusive access to that region.

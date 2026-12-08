@@ -944,6 +944,7 @@ name = "plane-buffer"
 version = "0.8.0"
 dependencies = [
  "arbtest",
+ "shuttle",
 ]
 
 [[package]]

@@ -23,8 +23,9 @@ use crate::headers::bit_depth::BitDepth;
 use crate::headers::frame_header::FrameHeader;
 use crate::headers::modular::{GroupHeader, TransformId};
 use crate::headers::{ImageMetadata, JxlHeader};
-use crate::image::{BufferRecycler, ImageDataType, ImageRect, OwnedRawImage, RawImageRect, Rect};
-use crate::render::buffer_splitter::OutputChannelRef;
+use crate::image::{
+    BufferRecycler, ImageDataType, ImageRect, ImageRectRef, OwnedRawImage, RawImageRect, Rect,
+};
 use crate::util::CeilLog2;
 use crate::util::sync::Mutex;
 use crate::util::sync::atomic::{AtomicBool, Ordering};
@@ -940,8 +941,8 @@ impl FullModularImage {
 #[allow(clippy::too_many_arguments)]
 fn dequant_lf(
     r: Rect,
-    lf: &mut [OutputChannelRef],
-    quant_lf: &mut OutputChannelRef,
+    lf: &mut [ImageRectRef<'_, '_, f32>],
+    quant_lf: &mut ImageRectRef<'_, '_, u8>,
     input: [RawImageRect<'_>; 3],
     storage: ModularStorage,
     color_correlation_params: &ColorCorrelationParams,
@@ -983,8 +984,8 @@ fn dequant_lf(
 #[allow(clippy::too_many_arguments)]
 fn dequant_lf_impl<T: ImageDataType + Into<i32> + Copy>(
     r: Rect,
-    lf: &mut [OutputChannelRef],
-    quant_lf: &mut OutputChannelRef,
+    lf: &mut [ImageRectRef<'_, '_, f32>],
+    quant_lf: &mut ImageRectRef<'_, '_, u8>,
     input: [ImageRect<'_, T>; 3],
     color_correlation_params: &ColorCorrelationParams,
     quant_params: &QuantizerParams,
@@ -1010,9 +1011,9 @@ fn dequant_lf_impl<T: ImageDataType + Into<i32> + Copy>(
             let quant_row_x = input[1].row(y);
             let quant_row_y = input[0].row(y);
             let quant_row_b = input[2].row(y);
-            let dec_row_x = lf0.typed_row_mut::<f32>(y);
-            let dec_row_y = lf1.typed_row_mut::<f32>(y);
-            let dec_row_b = lf2.typed_row_mut::<f32>(y);
+            let dec_row_x = lf0.row_mut(y);
+            let dec_row_y = lf1.row_mut(y);
+            let dec_row_b = lf2.row_mut(y);
             for x in 0..r.size.0 {
                 let in_x = quant_row_x[x].into() as f32 * fac_x;
                 let in_y = quant_row_y[x].into() as f32 * fac_y;
@@ -1032,7 +1033,7 @@ fn dequant_lf_impl<T: ImageDataType + Into<i32> + Copy>(
             let ch = &input[if c < 2 { c ^ 1 } else { c }];
             for y in 0..rect_size.1 {
                 let quant_row = ch.row(y);
-                let row = lf[c].typed_row_mut::<f32>(y);
+                let row = lf[c].row_mut(y);
                 for (x, val) in quant_row.iter().enumerate() {
                     row[x] = (*val).into() as f32 * fac;
                 }
@@ -1041,11 +1042,11 @@ fn dequant_lf_impl<T: ImageDataType + Into<i32> + Copy>(
     }
     if bctx.num_lf_contexts <= 1 {
         for y in 0..r.size.1 {
-            quant_lf.typed_row_mut::<u8>(y)[..r.size.0].fill(0);
+            quant_lf.row_mut(y)[..r.size.0].fill(0);
         }
     } else {
         for y in 0..r.size.1 {
-            let qlf_row_val = quant_lf.typed_row_mut::<u8>(y);
+            let qlf_row_val = quant_lf.row_mut(y);
             let quant_row_x = input[1].row(y >> frame_header.vshift(0));
             let quant_row_y = input[0].row(y >> frame_header.vshift(1));
             let quant_row_b = input[2].row(y >> frame_header.vshift(2));
@@ -1084,8 +1085,8 @@ pub(super) fn decode_vardct_lf(
     quant_params: &QuantizerParams,
     lf_quant: &LfQuantFactors,
     bctx: &BlockContextMap,
-    lf: &mut [OutputChannelRef],
-    quant_lf: &mut OutputChannelRef,
+    lf: &mut [ImageRectRef<'_, '_, f32>],
+    quant_lf: &mut ImageRectRef<'_, '_, u8>,
     br: &mut BitReader,
     storage: ModularStorage,
     recycler: &BufferRecycler,
@@ -1245,8 +1246,8 @@ fn decode_hf_metadata_finish<T: ImageDataType + Into<i32> + Copy>(
     for y in 0..cr.size.1 {
         let row_in_x = ytox_rect.row(y);
         let row_in_b = ytob_rect.row(y);
-        let row_out_x = hf_meta.ytox_map.typed_row_mut::<i8>(y);
-        let row_out_b = hf_meta.ytob_map.typed_row_mut::<i8>(y);
+        let row_out_x = hf_meta.ytox_map.row_mut(y);
+        let row_out_b = hf_meta.ytob_map.row_mut(y);
         for x in 0..cr.size.0 {
             row_out_x[x] = (row_in_x[x].into()).clamp(i8min, i8max) as i8;
             row_out_b[x] = (row_in_b[x].into()).clamp(i8min, i8max) as i8;
@@ -1257,15 +1258,14 @@ fn decode_hf_metadata_finish<T: ImageDataType + Into<i32> + Copy>(
     let mut num: usize = 0;
     for y in 0..r.size.1 {
         let epf_row_in = epf_rect.row(y);
-        let epf_row_out = hf_meta.epf_map.typed_row_mut::<u8>(y);
+        let epf_row_out = hf_meta.epf_map.row_mut(y);
         for x in 0..r.size.0 {
             let epf_val = epf_row_in[x].into();
             if !(0..8).contains(&epf_val) {
                 return Err(Error::InvalidEpfValue(epf_val));
             }
             epf_row_out[x] = epf_val as u8;
-            if hf_meta.transform_map.typed_row_mut::<u8>(y)[x] != HfTransformType::INVALID_TRANSFORM
-            {
+            if hf_meta.transform_map.row(y)[x] != HfTransformType::INVALID_TRANSFORM {
                 continue;
             }
             if num >= count {
@@ -1288,7 +1288,7 @@ fn decode_hf_metadata_finish<T: ImageDataType + Into<i32> + Copy>(
             num += 1;
 
             for iy in 0..cy {
-                let trans_row = hf_meta.transform_map.typed_row_mut::<u8>(y + iy);
+                let trans_row = hf_meta.transform_map.row(y + iy);
                 for ix in 0..cx {
                     if trans_row[x + ix] != HfTransformType::INVALID_TRANSFORM {
                         return Err(Error::InvalidVarDCTTransformMap);
@@ -1297,8 +1297,8 @@ fn decode_hf_metadata_finish<T: ImageDataType + Into<i32> + Copy>(
             }
 
             for iy in 0..cy {
-                let trans_row = hf_meta.transform_map.typed_row_mut::<u8>(y + iy);
-                let rq_row = hf_meta.raw_quant_map.typed_row_mut::<i32>(y + iy);
+                let trans_row = hf_meta.transform_map.row_mut(y + iy);
+                let rq_row = hf_meta.raw_quant_map.row_mut(y + iy);
                 for ix in 0..cx {
                     let is_first_block = iy == 0 && ix == 0;
                     let transform_id =

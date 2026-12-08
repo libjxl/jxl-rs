@@ -7,6 +7,7 @@ mod data_type;
 mod internal;
 mod raw;
 mod rect;
+mod splitter;
 #[cfg(test)]
 mod test;
 mod typed;
@@ -17,6 +18,7 @@ pub use data_type::{DataTypeTag, ImageDataType};
 pub use internal::DistinctRowsIndexes;
 pub use raw::{OwnedRawImage, RawImageRect, RawImageRectMut};
 pub use rect::Rect;
+pub use splitter::{ImageRectRef, ImageRectSplitter, RawRectRef, RawRectSplitter};
 pub use typed::{Image, ImageRect, ImageRectMut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

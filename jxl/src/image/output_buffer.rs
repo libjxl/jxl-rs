@@ -3,11 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#![allow(unsafe_code)]
-
 use std::fmt::Debug;
 
-use super::{ImageDataType, RawImageRectMut, Rect};
+use super::RawImageRectMut;
 
 /// Callback that transforms a horizontal span of `num_pixels` decoded pixels from planar `f32`
 /// channel slices `src` into `dst`: `(x, y, src, dst)`, starting at output coordinates `(x, y)`.
@@ -32,31 +30,13 @@ impl Debug for JxlOutputBuffer<'_> {
     }
 }
 
-impl<'a> JxlOutputBuffer<'a> {
-    /// Creates a new JxlOutputBuffer from raw pointers.
-    ///
-    /// # Safety
-    /// - `buf` must be valid for writes for all bytes in the range
-    ///   `buf[i*bytes_between_rows..i*bytes_between_rows+bytes_per_row]` for all values of `i`
-    ///   from `0` to `num_rows-1`.
-    /// - `buf` must be initialized for all the bytes in these ranges.
-    /// - The bytes in these ranges must not be accessed as long as the returned `Self` is in scope.
-    /// - All the bytes in those ranges (and in between) must be part of the same allocated object.
-    pub unsafe fn new_from_ptr(
-        buf: *mut u8,
-        num_rows: usize,
-        bytes_per_row: usize,
-        bytes_between_rows: usize,
-    ) -> Self {
-        JxlOutputBuffer {
-            // SAFETY: the caller guarantees all safety preconditions of `RawImageRectMut::new_from_ptr`.
-            inner: unsafe {
-                RawImageRectMut::new_from_ptr(buf, num_rows, bytes_per_row, bytes_between_rows)
-            },
-            transform: None,
-        }
+impl<'a> From<RawImageRectMut<'a>> for JxlOutputBuffer<'a> {
+    fn from(raw: RawImageRectMut<'a>) -> Self {
+        Self::from_image_rect_mut(raw)
     }
+}
 
+impl<'a> JxlOutputBuffer<'a> {
     pub fn from_image_rect_mut(raw: RawImageRectMut<'a>) -> Self {
         Self {
             inner: raw,
@@ -98,26 +78,11 @@ impl<'a> JxlOutputBuffer<'a> {
         }
     }
 
-    pub(crate) fn typed_row_mut<T: ImageDataType>(&mut self, row: usize) -> &mut [T] {
-        T::cast_slice_mut(self.row_mut(row))
-    }
-
-    pub(crate) fn row_mut(&mut self, row: usize) -> &mut [u8] {
-        self.inner.row(row)
+    pub(crate) fn into_parts(self) -> (RawImageRectMut<'a>, Option<&'a JxlOutputTransform<'a>>) {
+        (self.inner, self.transform)
     }
 
     pub fn byte_size(&self) -> (usize, usize) {
         self.inner.byte_size()
-    }
-
-    /// # Safety
-    /// The caller must guarantee that there are no outstanding lends
-    /// of the provided `rect`.
-    pub(crate) unsafe fn rect(&self, rect: Rect) -> JxlOutputBuffer<'_> {
-        JxlOutputBuffer {
-            // SAFETY: caller guarantees no outstanding overlapping borrows of `rect`.
-            inner: unsafe { self.inner.rect_unchecked(rect) },
-            transform: self.transform,
-        }
     }
 }

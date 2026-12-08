@@ -39,7 +39,7 @@ jxl_macros = { path = "../jxl_macros", version = "=0.8.0", features = ["test"] }
 default = ["all-simd"]
 
 brotli = ["dep:brotli-decompressor"]
-shuttle = ["dep:shuttle"]
+shuttle = ["dep:shuttle", "plane-buffer/shuttle"]
 
 all-simd = ["jxl_simd/all-simd"]
 sse42 = ["jxl_simd/sse42"]
