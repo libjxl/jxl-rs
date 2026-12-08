@@ -339,24 +339,34 @@ fn dequant_channel<D: SimdDescriptor, S: SignedSample>(
     cfl: Option<(f32, &[f32])>,
     block_c: &mut [f32],
 ) {
+    let size = dequant_matrix.len();
     let dm_mul = D::F32Vec::splat(d, scaled_dequant);
+    let qblock_c = &qblock_c[..size];
+    let block_c = &mut block_c[..size];
     if let Some((cc_mul, block_y)) = cfl {
         let cc_vec = D::F32Vec::splat(d, cc_mul);
-        for k in (0..dequant_matrix.len()).step_by(D::F32Vec::LEN) {
-            let mul = D::F32Vec::load(d, &dequant_matrix[k..]) * dm_mul;
-            let quantized = S::load_simd(qblock_c, d, k);
+        for (((dm, qb), by), dst) in dequant_matrix
+            .chunks_exact(D::F32Vec::LEN)
+            .zip(qblock_c.chunks_exact(D::F32Vec::LEN))
+            .zip(block_y[..size].chunks_exact(D::F32Vec::LEN))
+            .zip(block_c.chunks_exact_mut(D::F32Vec::LEN))
+        {
+            let mul = D::F32Vec::load(d, dm) * dm_mul;
+            let quantized = S::load_simd(qb, d);
             let dequant_c = adjust_quant_bias(d, quantized, bias_c, bias_num) * mul;
-            let dequant_y = D::F32Vec::load(d, &block_y[k..]);
-            cc_vec
-                .mul_add(dequant_y, dequant_c)
-                .store(&mut block_c[k..]);
+            let dequant_y = D::F32Vec::load(d, by);
+            cc_vec.mul_add(dequant_y, dequant_c).store(dst);
         }
     } else {
-        for k in (0..dequant_matrix.len()).step_by(D::F32Vec::LEN) {
-            let mul = D::F32Vec::load(d, &dequant_matrix[k..]) * dm_mul;
-            let quantized = S::load_simd(qblock_c, d, k);
+        for ((dm, qb), dst) in dequant_matrix
+            .chunks_exact(D::F32Vec::LEN)
+            .zip(qblock_c.chunks_exact(D::F32Vec::LEN))
+            .zip(block_c.chunks_exact_mut(D::F32Vec::LEN))
+        {
+            let mul = D::F32Vec::load(d, dm) * dm_mul;
+            let quantized = S::load_simd(qb, d);
             let dequant = adjust_quant_bias(d, quantized, bias_c, bias_num) * mul;
-            dequant.store(&mut block_c[k..]);
+            dequant.store(dst);
         }
     }
 }
@@ -409,8 +419,11 @@ fn dequant_block_impl<D: SimdDescriptor, S: SignedSample>(
         if nz[c] == 0 {
             if has_cfl {
                 let cc_vec = D::F32Vec::splat(d, cc_mul);
-                for k in (0..size).step_by(D::F32Vec::LEN) {
-                    (D::F32Vec::load(d, &block_y[k..]) * cc_vec).store(&mut block_c[k..]);
+                for (by, dst) in block_y[..size]
+                    .chunks_exact(D::F32Vec::LEN)
+                    .zip(block_c[..size].chunks_exact_mut(D::F32Vec::LEN))
+                {
+                    (D::F32Vec::load(d, by) * cc_vec).store(dst);
                 }
             } else {
                 block_c[..size].fill(0.0);

@@ -19,7 +19,7 @@ pub(crate) trait SignedSample: ImageDataType + Into<i32> {
 
     fn wrapping_add_assign(&mut self, val: i32);
 
-    fn load_simd<D: SimdDescriptor>(slice: &[Self], d: D, offset: usize) -> D::I32Vec;
+    fn load_simd<D: SimdDescriptor>(slice: &[Self], d: D) -> D::I32Vec;
 }
 
 impl SignedSample for i32 {
@@ -34,8 +34,8 @@ impl SignedSample for i32 {
     }
 
     #[inline(always)]
-    fn load_simd<D: SimdDescriptor>(slice: &[i32], d: D, offset: usize) -> D::I32Vec {
-        D::I32Vec::load(d, &slice[offset..])
+    fn load_simd<D: SimdDescriptor>(slice: &[i32], d: D) -> D::I32Vec {
+        D::I32Vec::load(d, slice)
     }
 }
 
@@ -51,7 +51,7 @@ impl SignedSample for i16 {
     }
 
     #[inline(always)]
-    fn load_simd<D: SimdDescriptor>(slice: &[i16], d: D, offset: usize) -> D::I32Vec {
-        D::I32Vec::load_from_i16(d, &slice[offset..])
+    fn load_simd<D: SimdDescriptor>(slice: &[i16], d: D) -> D::I32Vec {
+        D::I32Vec::load_from_i16(d, slice)
     }
 }
