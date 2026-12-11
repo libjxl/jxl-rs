@@ -2266,3 +2266,69 @@ fn test_default_squeeze_1xh_chroma() {
         }
     }
 }
+
+#[test]
+fn test_box_parser_short_ftyp_and_duplicate_jxlc() {
+    // Reproducer 1 for issue #1116: 16-byte ftyp box (missing compatible brand).
+    let short_ftyp = include_bytes!("../../tests/testdata/short_ftyp.jxl");
+    assert!(matches!(
+        decode::<f32>(short_ftyp, DecodeParams::default()),
+        Err(Error::InvalidBox)
+    ));
+
+    // Reproducer 2 for issue #1116: valid jxlc followed by a second jxlc, parsed via aux boxes.
+    let codestream = std::fs::read("resources/test/3x3_srgb_lossless.jxl").unwrap();
+    let mut dup_jxlc = Vec::new();
+    dup_jxlc.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+    ]);
+    dup_jxlc.extend_from_slice(&make_box(b"ftyp", b"jxl \x00\x00\x00\x00jxl "));
+    dup_jxlc.extend_from_slice(&make_box(b"jxlc", &codestream));
+    dup_jxlc.extend_from_slice(&make_box(b"jxlc", &[]));
+
+    let options = JxlDecoderOptions {
+        request_aux_boxes: vec![JxlAuxBoxType::EXIF],
+        ..Default::default()
+    };
+    let mut decoder = JxlDecoder::new(options);
+    let mut input = dup_jxlc.as_slice();
+    assert_eq!(
+        decoder.process(&mut input, None, None).unwrap(),
+        Event::BasicInfo
+    );
+    assert_eq!(
+        decoder.process(&mut input, None, None).unwrap(),
+        Event::FrameHeader
+    );
+    let mut buf = Image::<f32>::new((9, 3)).unwrap();
+    let mut out = [JxlOutputBuffer::from_image_rect_mut(
+        buf.get_rect_mut(crate::image::Rect {
+            origin: (0, 0),
+            size: buf.size(),
+        })
+        .into_raw(),
+    )];
+    assert!(matches!(
+        decoder.process(&mut input, Some(&mut out), None).unwrap(),
+        Event::FrameComplete { .. }
+    ));
+    assert!(matches!(
+        decoder.process(&mut input, None, None),
+        Err(Error::InvalidBox)
+    ));
+
+    // Out-of-order jxlp (in v1 container) followed by jxlc must also be rejected.
+    let mut ooo_then_jxlc = Vec::new();
+    ooo_then_jxlc.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+    ]);
+    ooo_then_jxlc.extend_from_slice(&make_box(b"ftyp", b"jxl \x00\x00\x00\x01jxl "));
+    let mut jxlp1 = vec![0x80, 0x00, 0x00, 0x01]; // index = 1 (out of order), last = true
+    jxlp1.extend_from_slice(&[0u8; 4]);
+    ooo_then_jxlc.extend_from_slice(&make_box(b"jxlp", &jxlp1));
+    ooo_then_jxlc.extend_from_slice(&make_box(b"jxlc", &codestream));
+    assert!(matches!(
+        decode::<f32>(&ooo_then_jxlc, DecodeParams::default()),
+        Err(Error::InvalidBox)
+    ));
+}
