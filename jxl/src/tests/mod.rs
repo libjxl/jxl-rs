@@ -420,6 +420,7 @@ declare_test_file!(
 );
 declare_test_file!(hdr_hlg_test, "hdr_hlg_test.jxl");
 declare_test_file!(hdr_pq_test, "hdr_pq_test.jxl");
+declare_test_file!(huffman_alphabet_32768, "huffman_alphabet_32768.jxl");
 declare_test_file!(
     issue648_palette0,
     "issue648_palette0.jxl",
