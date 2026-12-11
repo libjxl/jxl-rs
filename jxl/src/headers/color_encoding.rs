@@ -200,12 +200,13 @@ impl ColorEncoding {
         if !self.want_icc
             && (self.color_space == ColorSpace::Unknown
                 || self.tf.transfer_function == TransferFunction::Unknown)
-            || self.color_space == ColorSpace::XYB
         {
             return Err(Error::InvalidColorEncoding);
         }
         if !self.want_icc
-            && (self.white_point == WhitePoint::Custom || self.primaries == Primaries::Custom)
+            && (self.color_space == ColorSpace::XYB
+                || self.white_point == WhitePoint::Custom
+                || self.primaries == Primaries::Custom)
         {
             let jxl_encoding = JxlColorEncoding::from_internal(self)?;
             jxl_encoding.validate_icc_matrix()?;
