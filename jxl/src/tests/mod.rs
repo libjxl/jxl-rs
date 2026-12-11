@@ -347,6 +347,7 @@ declare_test_file!(
 );
 declare_test_file!(crop2x_small, "crop2x_small.jxl");
 declare_test_file!(cropped_traffic_light, "cropped_traffic_light.jxl");
+declare_test_file!(default_squeeze_1xh, "default_squeeze_1xh.jxl");
 declare_test_file!(ec_dim_shift_no_upsampling, "ec_dim_shift_no_upsampling.jxl");
 declare_test_file!(ec_upsampling8_multi_group, "ec_upsampling8_multi_group.jxl");
 declare_test_file!(

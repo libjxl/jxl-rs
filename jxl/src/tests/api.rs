@@ -2243,3 +2243,26 @@ fn test_preview_is_last_false() {
         }
     }
 }
+
+#[test]
+fn test_default_squeeze_1xh_chroma() {
+    // Reproducer for issue #1113: 1x4 RGB, Modular Default Squeeze.
+    let data = std::fs::read("resources/test/default_squeeze_1xh.jxl").unwrap();
+    let frames = decode::<f32>(&data, DecodeParams::default()).unwrap();
+    assert_eq!(frames.len(), 1);
+    let expected: &[[f32; 3]] = &[
+        [100.0, 114.4265, 114.4265],
+        [100.0, 91.1471, 91.1471],
+        [100.0, 108.8529, 108.8529],
+        [100.0, 85.5736, 85.5736],
+    ];
+    for (y, exp) in expected.iter().enumerate() {
+        for (c, &e) in exp.iter().enumerate() {
+            let actual = frames[0][0].row(y)[c] * 255.0;
+            assert!(
+                (actual - e).abs() < 1e-3,
+                "row {y} ch {c}: actual {actual} vs expected {e}"
+            );
+        }
+    }
+}
