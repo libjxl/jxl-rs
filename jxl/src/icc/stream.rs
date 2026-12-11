@@ -14,15 +14,15 @@ use crate::util::tracing_wrappers::{instrument, warn};
 fn read_varint(mut read_one: impl FnMut() -> Result<u8>) -> Result<u64> {
     let mut value = 0u64;
     let mut shift = 0;
-    while shift < 63 {
+    while shift <= 56 {
         let b = read_one()?;
         value |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
-            break;
+            return Ok(value);
         }
         shift += 7;
     }
-    Ok(value)
+    Err(Error::InvalidIccStream)
 }
 
 pub fn read_varint_from_reader(stream: &mut impl Read) -> Result<u64> {
