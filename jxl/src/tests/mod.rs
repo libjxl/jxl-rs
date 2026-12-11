@@ -449,6 +449,8 @@ declare_test_file!(
 declare_test_file!(issue865_large_toc, "issue865_large_toc.jxl");
 declare_test_file!(large_header, "large_header.jxl");
 declare_test_file!(lossy_with_icc, "lossy_with_icc.jxl");
+declare_test_file!(lz77_copy_at_start, "lz77_copy_at_start.jxl");
+declare_test_file!(lz77_only_copies, "lz77_only_copies.jxl");
 declare_test_file!(
     multiple_layers_noise_spline,
     "multiple_layers_noise_spline.jxl",
