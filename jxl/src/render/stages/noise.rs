@@ -404,6 +404,7 @@ mod test {
 
     #[test]
     fn add_noise_process_row_chunk() -> Result<()> {
+        use crate::image::ImageTestExt;
         let xsize = 8;
         let ysize = 8;
         let input_c0: Image<f32> = Image::new_range((xsize, ysize), 0.1, 0.1)?;

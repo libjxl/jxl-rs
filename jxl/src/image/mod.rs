@@ -3,26 +3,19 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#![allow(unsafe_code)]
-
-mod data_type;
 mod downsample;
-mod internal;
 mod output_buffer;
-mod raw;
-mod rect;
 mod recycler;
+mod signed_sample;
 #[cfg(test)]
 mod test;
-mod typed;
 
-pub(crate) use data_type::SignedSample;
-pub use data_type::{DataTypeTag, ImageDataType};
 pub(crate) use downsample::{align_origin, box_average};
 pub use output_buffer::{JxlOutputBuffer, JxlOutputTransform};
-pub use raw::{OwnedRawImage, RawImageRect, RawImageRectMut};
-pub use rect::Rect;
+pub use plane_buffer::*;
 pub(crate) use recycler::BufferRecycler;
-pub use typed::{Image, ImageRect, ImageRectMut};
+pub(crate) use signed_sample::SignedSample;
+#[cfg(test)]
+pub(crate) use test::ImageTestExt;
 
 pub use crate::util::f16;

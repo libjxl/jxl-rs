@@ -692,6 +692,7 @@ dependencies = [
  "num-derive",
  "num-traits",
  "paste",
+ "plane-buffer",
  "rand 0.9.2",
  "rand_xorshift",
  "shuttle",
@@ -937,6 +938,14 @@ name = "pin-project-lite"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b"
+
+[[package]]
+name = "plane-buffer"
+version = "0.8.0"
+dependencies = [
+ "arbtest",
+ "shuttle",
+]
 
 [[package]]
 name = "plotters"

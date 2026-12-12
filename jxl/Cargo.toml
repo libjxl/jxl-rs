@@ -15,6 +15,7 @@ exclude = ["resources/"]
 
 [dependencies]
 jxl_transforms = { path = "../jxl_transforms", version = "=0.8.0" }
+plane-buffer = { path = "../plane-buffer", version = "=0.8.0" }
 thiserror = "2.0"
 byteorder = "1.4.3"
 num-derive = "0.5"
@@ -38,7 +39,7 @@ jxl_macros = { path = "../jxl_macros", version = "=0.8.0", features = ["test"] }
 default = ["all-simd"]
 
 brotli = ["dep:brotli-decompressor"]
-shuttle = ["dep:shuttle"]
+shuttle = ["dep:shuttle", "plane-buffer/shuttle"]
 
 all-simd = ["jxl_simd/all-simd"]
 sse42 = ["jxl_simd/sse42"]

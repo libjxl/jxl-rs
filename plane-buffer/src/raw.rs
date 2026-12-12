@@ -6,9 +6,8 @@
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
-use super::Rect;
 use super::internal::RawImageBuffer;
-use crate::error::Result;
+use super::{Rect, Result};
 
 pub struct OwnedRawImage {
     // Safety invariant: all the accessible bytes of `self.data` are initialized, and
@@ -28,6 +27,7 @@ impl OwnedRawImage {
         })
     }
 
+    #[inline(always)]
     pub fn get_rect_mut(&mut self, rect: Rect) -> RawImageRectMut<'_> {
         RawImageRectMut {
             // Safety note: we are lending exclusive ownership to RawImageRectMut.
@@ -36,6 +36,7 @@ impl OwnedRawImage {
         }
     }
 
+    #[inline(always)]
     pub fn get_rect(&'_ self, rect: Rect) -> RawImageRect<'_> {
         RawImageRect {
             // Safety note: correctness ensured by the return value borrowing from `self`.
@@ -46,18 +47,20 @@ impl OwnedRawImage {
 
     #[inline(always)]
     pub fn as_rect(&self) -> RawImageRect<'_> {
-        self.get_rect(Rect {
-            origin: (0, 0),
-            size: self.byte_size(),
-        })
+        RawImageRect {
+            // Safety note: correctness ensured by the return value borrowing from `self`.
+            data: self.data,
+            _ph: PhantomData,
+        }
     }
 
     #[inline(always)]
     pub fn as_rect_mut(&mut self) -> RawImageRectMut<'_> {
-        self.get_rect_mut(Rect {
-            origin: (0, 0),
-            size: self.byte_size(),
-        })
+        RawImageRectMut {
+            // Safety note: we are lending exclusive ownership to RawImageRectMut.
+            data: self.data,
+            _ph: PhantomData,
+        }
     }
 
     #[inline(always)]
@@ -72,6 +75,7 @@ impl OwnedRawImage {
         unsafe { self.data.row(row) }
     }
 
+    #[inline(always)]
     pub fn byte_size(&self) -> (usize, usize) {
         self.data.byte_size()
     }
@@ -116,6 +120,7 @@ impl<'a> RawImageRect<'a> {
         unsafe { self.data.row(row) }
     }
 
+    #[inline(always)]
     pub fn rect(&self, rect: Rect) -> RawImageRect<'a> {
         Self {
             // Safety note: correctness ensured by the fact that the return value still borrows
@@ -125,6 +130,7 @@ impl<'a> RawImageRect<'a> {
         }
     }
 
+    #[inline(always)]
     pub fn byte_size(&self) -> (usize, usize) {
         self.data.byte_size()
     }
@@ -138,12 +144,74 @@ pub struct RawImageRectMut<'a> {
 }
 
 impl<'a> RawImageRectMut<'a> {
+    /// Creates a new `RawImageRectMut` from raw pointers.
+    ///
+    /// # Safety
+    /// - `buf` must be valid for writes for all bytes in the range
+    ///   `buf[i*bytes_between_rows..i*bytes_between_rows+bytes_per_row]` for all values of `i`
+    ///   from `0` to `num_rows-1`.
+    /// - `buf` must be initialized for all the bytes in these ranges.
+    /// - The bytes in these ranges must not be accessed as long as the returned `Self` is in scope.
+    /// - All the bytes in those ranges (and in between) must be part of the same allocated object.
+    pub unsafe fn new_from_ptr(
+        buf: *mut u8,
+        num_rows: usize,
+        bytes_per_row: usize,
+        bytes_between_rows: usize,
+    ) -> Self {
+        Self {
+            // SAFETY: the safety conditions on `RawImageBuffer::new_from_ptr` are strictly weaker.
+            // We are promised exclusive write access to the accessible bytes, so our own safety
+            // invariant is respected.
+            data: unsafe {
+                RawImageBuffer::new_from_ptr(buf, num_rows, bytes_per_row, bytes_between_rows)
+            },
+            _ph: PhantomData,
+        }
+    }
+
+    pub fn new_with_stride(
+        buf: &'a mut [u8],
+        num_rows: usize,
+        bytes_per_row: usize,
+        byte_stride: usize,
+    ) -> Self {
+        assert_ne!(num_rows, 0);
+        assert!(
+            buf.len()
+                >= byte_stride
+                    .checked_mul(num_rows - 1)
+                    .unwrap()
+                    .checked_add(bytes_per_row)
+                    .unwrap()
+        );
+        // SAFETY: The assert above guarantees that `buf` has enough space to satisfy the first
+        // safety requirement, and the rest follow from borrowing from a `&mut [u8]`.
+        unsafe { Self::new_from_ptr(buf.as_mut_ptr(), num_rows, bytes_per_row, byte_stride) }
+    }
+
+    #[inline(always)]
+    pub fn reborrow(lender: &'a mut RawImageRectMut<'_>) -> RawImageRectMut<'a> {
+        // Safety note: this is effectively equivalent to a reborrow.
+        Self {
+            data: lender.data,
+            _ph: PhantomData,
+        }
+    }
+
     #[inline(always)]
     pub fn row(&mut self, row: usize) -> &mut [u8] {
         // SAFETY: we have exclusive access to the accessible bytes of `self.data`.
         unsafe { self.data.row_mut(row) }
     }
 
+    #[inline(always)]
+    pub fn row_ref(&self, row: usize) -> &[u8] {
+        // SAFETY: we have shared access to the accessible bytes of `self.data`.
+        unsafe { self.data.row(row) }
+    }
+
+    #[inline(always)]
     pub fn rect_mut(&'_ mut self, rect: Rect) -> RawImageRectMut<'_> {
         Self {
             // Safety note: we are lending ownership to the returned RawImageRectMut, and Rust's
@@ -153,6 +221,22 @@ impl<'a> RawImageRectMut<'a> {
         }
     }
 
+    /// Borrows a sub-rectangle from a shared reference to `self`.
+    ///
+    /// # Safety
+    /// The caller must guarantee that there are no outstanding borrows overlapping `rect`.
+    #[inline(always)]
+    pub(crate) unsafe fn rect_unchecked(&self, rect: Rect) -> RawImageRectMut<'_> {
+        // Safety note: the return value borrows from `self`, and the caller guarantees that the
+        // region identified by `rect` does not overlap with any other outstanding borrows, so we
+        // have exclusive access to that region.
+        Self {
+            data: self.data.rect(rect),
+            _ph: PhantomData,
+        }
+    }
+
+    #[inline(always)]
     pub fn as_rect(&'_ self) -> RawImageRect<'_> {
         RawImageRect {
             // Safety note: correctness ensured by the return value borrowing from self.
@@ -161,6 +245,7 @@ impl<'a> RawImageRectMut<'a> {
         }
     }
 
+    #[inline(always)]
     pub fn byte_size(&self) -> (usize, usize) {
         self.data.byte_size()
     }

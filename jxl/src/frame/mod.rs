@@ -24,8 +24,7 @@ use crate::headers::extra_channels::ExtraChannelInfo;
 use crate::headers::frame_header::{Encoding, FrameHeader, FrameType};
 use crate::headers::permutation::Permutation;
 use crate::headers::toc::Toc;
-use crate::image::{BufferRecycler, Image, Rect};
-use crate::render::buffer_splitter::{OutputChannelRef, OutputChannelSplitter};
+use crate::image::{BufferRecycler, Image, ImageRectRef, ImageRectSplitter, Rect};
 use crate::util::sync::{Arc, Mutex};
 use crate::util::tracing_wrappers::*;
 
@@ -93,7 +92,7 @@ impl ReferenceFrame {
     ) -> Result<Self> {
         let frame = (0..num_channels)
             .map(|_| Image::new((width, height)))
-            .collect::<Result<_>>()?;
+            .collect::<std::result::Result<_, _>>()?;
         Ok(Self {
             frame,
             saved_before_color_transform,
@@ -107,6 +106,7 @@ impl ReferenceFrame {
         num_channels: usize,
         saved_before_color_transform: bool,
     ) -> Result<Self> {
+        use crate::image::ImageTestExt;
         let frame = (0..num_channels)
             .map(|_| Image::new_random((width, height), &mut rng))
             .collect::<Result<_>>()?;
@@ -217,7 +217,7 @@ pub struct HfMetadata {
 }
 
 pub struct LfImageSplitter<'a> {
-    pub channels: [OutputChannelSplitter<'a>; 3],
+    pub channels: [ImageRectSplitter<'a, f32>; 3],
 }
 
 impl<'a> LfImageSplitter<'a> {
@@ -225,46 +225,46 @@ impl<'a> LfImageSplitter<'a> {
         let [img0, img1, img2] = lf_image;
         Self {
             channels: [
-                OutputChannelSplitter::from_image(img0),
-                OutputChannelSplitter::from_image(img1),
-                OutputChannelSplitter::from_image(img2),
+                ImageRectSplitter::new(img0),
+                ImageRectSplitter::new(img1),
+                ImageRectSplitter::new(img2),
             ],
         }
     }
 
-    pub fn borrow_rect(&self, channel: usize, rect: Rect) -> OutputChannelRef<'a, '_> {
-        self.channels[channel].borrow_typed_rect::<f32>(rect)
+    pub fn borrow_rect(&self, channel: usize, rect: Rect) -> ImageRectRef<'a, '_, f32> {
+        self.channels[channel].borrow_rect(rect)
     }
 }
 
 pub struct HfMetaSplitter<'a> {
-    pub ytox_map: OutputChannelSplitter<'a>,
-    pub ytob_map: OutputChannelSplitter<'a>,
-    pub raw_quant_map: OutputChannelSplitter<'a>,
-    pub transform_map: OutputChannelSplitter<'a>,
-    pub epf_map: OutputChannelSplitter<'a>,
-    pub quant_lf: OutputChannelSplitter<'a>,
+    pub ytox_map: ImageRectSplitter<'a, i8>,
+    pub ytob_map: ImageRectSplitter<'a, i8>,
+    pub raw_quant_map: ImageRectSplitter<'a, i32>,
+    pub transform_map: ImageRectSplitter<'a, u8>,
+    pub epf_map: ImageRectSplitter<'a, u8>,
+    pub quant_lf: ImageRectSplitter<'a, u8>,
 }
 
 impl<'a> HfMetaSplitter<'a> {
     pub fn new(hf_meta: &'a mut HfMetadata) -> Self {
         Self {
-            ytox_map: OutputChannelSplitter::from_image(&mut hf_meta.ytox_map),
-            ytob_map: OutputChannelSplitter::from_image(&mut hf_meta.ytob_map),
-            raw_quant_map: OutputChannelSplitter::from_image(&mut hf_meta.raw_quant_map),
-            transform_map: OutputChannelSplitter::from_image(&mut hf_meta.transform_map),
-            epf_map: OutputChannelSplitter::from_image(&mut hf_meta.epf_map),
-            quant_lf: OutputChannelSplitter::from_image(&mut hf_meta.quant_lf),
+            ytox_map: ImageRectSplitter::new(&mut hf_meta.ytox_map),
+            ytob_map: ImageRectSplitter::new(&mut hf_meta.ytob_map),
+            raw_quant_map: ImageRectSplitter::new(&mut hf_meta.raw_quant_map),
+            transform_map: ImageRectSplitter::new(&mut hf_meta.transform_map),
+            epf_map: ImageRectSplitter::new(&mut hf_meta.epf_map),
+            quant_lf: ImageRectSplitter::new(&mut hf_meta.quant_lf),
         }
     }
 }
 
 pub struct HfMetaViews<'a, 'b> {
-    pub ytox_map: OutputChannelRef<'a, 'b>,
-    pub ytob_map: OutputChannelRef<'a, 'b>,
-    pub raw_quant_map: OutputChannelRef<'a, 'b>,
-    pub transform_map: OutputChannelRef<'a, 'b>,
-    pub epf_map: OutputChannelRef<'a, 'b>,
+    pub ytox_map: ImageRectRef<'a, 'b, i8>,
+    pub ytob_map: ImageRectRef<'a, 'b, i8>,
+    pub raw_quant_map: ImageRectRef<'a, 'b, i32>,
+    pub transform_map: ImageRectRef<'a, 'b, u8>,
+    pub epf_map: ImageRectRef<'a, 'b, u8>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
