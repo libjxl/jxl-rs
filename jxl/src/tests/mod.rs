@@ -533,6 +533,7 @@ declare_test_file!(
 declare_test_file!(orientation8_rotate_90_ccw, "orientation8_rotate_90_ccw.jxl");
 declare_test_file!(patch_y_out_of_bounds, "patch_y_out_of_bounds.jxl");
 declare_test_file!(pq_gradient, "pq_gradient.jxl");
+declare_test_file!(preview_is_last_false, "preview_is_last_false.jxl");
 declare_test_file!(
     progressive_ac,
     "progressive_ac.jxl",
