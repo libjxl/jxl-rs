@@ -2178,3 +2178,68 @@ fn test_cropped_reference_only_post_ct_flush() {
         assert!(!dec.flush_pixels(&mut bufs, None).unwrap());
     }
 }
+
+#[test]
+fn test_preview_is_last_false() {
+    // Reproducer for issue #1111: 4x3 gray image with a 2x2 preview whose `is_last` is false.
+    let data = std::fs::read("resources/test/preview_is_last_false.jxl").unwrap();
+
+    for skip_preview in [true, false] {
+        let options = JxlDecoderOptions {
+            skip_preview,
+            ..Default::default()
+        };
+        let mut decoder = JxlDecoder::new(options);
+        let mut input = data.as_slice();
+
+        assert_eq!(
+            decoder.process(&mut input, None, None).unwrap(),
+            Event::BasicInfo
+        );
+        let info = decoder.basic_info().unwrap().clone();
+        assert_eq!(info.preview_size, Some((2, 2)));
+        assert_eq!(info.size, (4, 3));
+
+        let mut frame_sizes = Vec::new();
+        let mut current_buf: Option<Image<f32>> = None;
+        loop {
+            let mut bufs = current_buf.as_mut().map(|img| {
+                vec![JxlOutputBuffer::from_image_rect_mut(
+                    img.get_rect_mut(crate::image::Rect {
+                        origin: (0, 0),
+                        size: img.size(),
+                    })
+                    .into_raw(),
+                )]
+            });
+            match decoder
+                .process(&mut input, bufs.as_deref_mut(), None)
+                .unwrap()
+            {
+                Event::BasicInfo => unreachable!(),
+                Event::FrameHeader => {
+                    let hdr = decoder.frame_header().unwrap();
+                    frame_sizes.push(hdr.size);
+                    current_buf = Some(Image::new_with_value(hdr.size, f32::NAN).unwrap());
+                }
+                Event::FrameComplete { .. } => {
+                    let img = current_buf.take().unwrap();
+                    for y in 0..img.size().1 {
+                        for &p in img.row(y) {
+                            assert!(!p.is_nan(), "preview/main frame pixels were not rendered");
+                        }
+                    }
+                }
+                Event::Complete => break,
+                Event::NeedMoreInput { .. } => panic!("unexpected NeedMoreInput"),
+            }
+        }
+        if skip_preview {
+            assert_eq!(frame_sizes, vec![(4, 3)]);
+            assert_eq!(decoder.frames_decoded(), 1);
+        } else {
+            assert_eq!(frame_sizes, vec![(2, 2), (4, 3)]);
+            assert_eq!(decoder.frames_decoded(), 2);
+        }
+    }
+}
