@@ -405,7 +405,7 @@ impl Table {
         let entries = if al_size == 1 {
             vec![TableEntry { bits: 0, value: 0 }; TABLE_SIZE]
         } else {
-            assert!(al_size < 1 << HUFFMAN_MAX_BITS);
+            assert!(al_size <= 1 << HUFFMAN_MAX_BITS);
             let simple_code_or_skip = br.read(2)? as usize;
             if simple_code_or_skip == 1 {
                 Table::decode_simple_table(al_size, br)?
@@ -470,7 +470,7 @@ impl HuffmanCodes {
             .map(|_| Ok(decode_varint16(br)? as usize + 1))
             .collect::<Result<_>>()?;
         let max = *alphabet_sizes.iter().max().unwrap();
-        if max >= (1 << HUFFMAN_MAX_BITS) {
+        if max > (1 << HUFFMAN_MAX_BITS) {
             return Err(Error::AlphabetTooLargeHuff(max));
         }
         let tables = alphabet_sizes

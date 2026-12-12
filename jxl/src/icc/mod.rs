@@ -76,6 +76,9 @@ fn read_icc_inner(stream: &mut IccStream, level5_limits: bool) -> Result<Vec<u8>
     // Decode ICC profile header.
     let mut decoded_profile = read_header(data_stream, output_size)?;
     if output_size <= ICC_HEADER_SIZE {
+        if commands_size != 0 {
+            return Err(Error::InvalidIccStream);
+        }
         return Ok(decoded_profile);
     }
 

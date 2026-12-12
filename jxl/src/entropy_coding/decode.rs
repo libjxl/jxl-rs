@@ -187,7 +187,6 @@ enum SymbolReaderState {
 
 #[derive(Debug, Clone, Default)]
 struct ErrorState {
-    lz77_repeat: bool,
     arithmetic_overflow: bool,
 }
 
@@ -197,9 +196,7 @@ impl ErrorState {
     }
 
     fn check_for_error(&self) -> Result<()> {
-        if self.lz77_repeat {
-            Err(Error::UnexpectedLz77Repeat)
-        } else if self.arithmetic_overflow {
+        if self.arithmetic_overflow {
             Err(Error::ArithmeticOverflow)
         } else {
             Ok(())
@@ -368,10 +365,6 @@ impl SymbolReader {
                     lz77_state.push_decoded_symbol(sym);
                     return sym;
                 };
-                if lz77_state.num_decoded == 0 {
-                    self.errors.lz77_repeat = true;
-                    return 0;
-                }
 
                 let num_to_copy = histograms
                     .lz77_length_uint
@@ -393,6 +386,12 @@ impl SymbolReader {
                     Codes::Ans(ans) => self.ans_reader.read(ans, br, lz_dist_cluster),
                 };
                 let distance_sym = histograms.uint_configs[lz_dist_cluster].read(distance_sym, br);
+                if lz77_state.num_decoded == 0 {
+                    lz77_state.push_decoded_symbol(0);
+                    lz77_state.copy_pos = 0;
+                    lz77_state.num_to_copy = num_to_copy - 1;
+                    return 0;
+                }
                 lz77_state.apply_copy(distance_sym, num_to_copy);
 
                 let sym = lz77_state.pull_symbol().unwrap();
@@ -513,12 +512,6 @@ impl SymbolReader {
                         x += 1;
                         continue;
                     };
-                    if lz77_state.num_decoded == 0 {
-                        self.errors.lz77_repeat = true;
-                        row[x] = T::from_i32(0);
-                        x += 1;
-                        continue;
-                    }
                     let num_to_copy = lz_len_uint.read(lz77_token, br);
                     let Some(num_to_copy) = num_to_copy.checked_add(lz77_state.min_length) else {
                         warn!(
@@ -535,6 +528,14 @@ impl SymbolReader {
                         Codes::Ans(ans) => self.ans_reader.read(ans, br, lz_dist_cluster),
                     };
                     let distance_sym = lz_dist_uint.read(distance_sym, br);
+                    if lz77_state.num_decoded == 0 {
+                        lz77_state.push_decoded_symbol(0);
+                        lz77_state.copy_pos = 0;
+                        lz77_state.num_to_copy = num_to_copy - 1;
+                        row[x] = T::from_i32(0);
+                        x += 1;
+                        continue;
+                    }
                     lz77_state.apply_copy(distance_sym, num_to_copy);
                 }
             }

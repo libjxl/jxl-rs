@@ -701,7 +701,7 @@ impl BoxParser {
 
         let extra_len = match &ty {
             b"jxlp" => 4,
-            b"ftyp" => 8,
+            b"ftyp" => 12,
             b"brob" => 4,
             b"jxll" => 1,
             _ => 0,
@@ -750,11 +750,13 @@ impl BoxParser {
                     return Err(Error::InvalidBox);
                 }
                 self.version = Some(ver);
-                self.local_buffer.consume(8);
+                self.local_buffer.consume(12);
                 self.state = ParseState::Skip(content_len);
             }
             b"jxlc" => {
-                if matches!(self.latest_codestream_box, CodestreamBoxType::Jxlp(..)) {
+                if self.latest_codestream_box != CodestreamBoxType::None
+                    || !self.ooo_jxlp_buffer.is_empty()
+                {
                     return Err(Error::InvalidBox);
                 }
                 self.latest_codestream_box = CodestreamBoxType::Jxlc;

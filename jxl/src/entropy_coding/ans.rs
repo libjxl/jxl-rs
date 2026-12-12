@@ -153,18 +153,17 @@ impl AnsHistogramInfo {
         let mut acc = 0;
         let mut prev_dist = 0u16;
         for (idx, code) in dist.iter_mut().enumerate() {
+            if repeat_range_idx < num_repeat_ranges && repeat_ranges[repeat_range_idx].1 == idx {
+                repeat_range_idx += 1;
+            }
             if repeat_range_idx < num_repeat_ranges && repeat_ranges[repeat_range_idx].0 <= idx {
-                if repeat_ranges[repeat_range_idx].1 == idx {
-                    repeat_range_idx += 1;
-                } else {
-                    *code = prev_dist;
-                    acc += *code;
-                    // dist[omit_pos] > 0
-                    if acc >= SUM_PROBS {
-                        return Err(Error::InvalidAnsHistogram);
-                    }
-                    continue;
+                *code = prev_dist;
+                acc += *code;
+                // dist[omit_pos] > 0
+                if acc >= SUM_PROBS {
+                    return Err(Error::InvalidAnsHistogram);
                 }
+                continue;
             }
 
             if *code == 0 {

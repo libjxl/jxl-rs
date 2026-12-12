@@ -28,6 +28,7 @@ declare_test_file!(srgb_lossy_3x3, "3x3_srgb_lossy.jxl");
 declare_test_file!(srgb_lossless_3x3a, "3x3a_srgb_lossless.jxl");
 declare_test_file!(srgb_lossy_3x3a, "3x3a_srgb_lossy.jxl");
 declare_test_file!(noise_8x8, "8x8_noise.jxl");
+declare_test_file!(ans_hist_rle_two_runs, "ans_hist_rle_two_runs.jxl");
 declare_test_file!(basic, "basic.jxl");
 declare_test_file!(
     candle,
@@ -346,6 +347,7 @@ declare_test_file!(
 );
 declare_test_file!(crop2x_small, "crop2x_small.jxl");
 declare_test_file!(cropped_traffic_light, "cropped_traffic_light.jxl");
+declare_test_file!(default_squeeze_1xh, "default_squeeze_1xh.jxl");
 declare_test_file!(ec_dim_shift_no_upsampling, "ec_dim_shift_no_upsampling.jxl");
 declare_test_file!(ec_upsampling8_multi_group, "ec_upsampling8_multi_group.jxl");
 declare_test_file!(
@@ -420,6 +422,7 @@ declare_test_file!(
 );
 declare_test_file!(hdr_hlg_test, "hdr_hlg_test.jxl");
 declare_test_file!(hdr_pq_test, "hdr_pq_test.jxl");
+declare_test_file!(huffman_alphabet_32768, "huffman_alphabet_32768.jxl");
 declare_test_file!(
     issue648_palette0,
     "issue648_palette0.jxl",
@@ -447,6 +450,8 @@ declare_test_file!(
 declare_test_file!(issue865_large_toc, "issue865_large_toc.jxl");
 declare_test_file!(large_header, "large_header.jxl");
 declare_test_file!(lossy_with_icc, "lossy_with_icc.jxl");
+declare_test_file!(lz77_copy_at_start, "lz77_copy_at_start.jxl");
+declare_test_file!(lz77_only_copies, "lz77_only_copies.jxl");
 declare_test_file!(
     multiple_layers_noise_spline,
     "multiple_layers_noise_spline.jxl",
@@ -529,6 +534,7 @@ declare_test_file!(
 declare_test_file!(orientation8_rotate_90_ccw, "orientation8_rotate_90_ccw.jxl");
 declare_test_file!(patch_y_out_of_bounds, "patch_y_out_of_bounds.jxl");
 declare_test_file!(pq_gradient, "pq_gradient.jxl");
+declare_test_file!(preview_is_last_false, "preview_is_last_false.jxl");
 declare_test_file!(
     progressive_ac,
     "progressive_ac.jxl",
@@ -586,6 +592,7 @@ declare_test_file!(
 declare_test_file!(tree_max_property_20, "tree_max_property_20.jxl");
 declare_test_file!(upsampled_alpha, "upsampled_alpha.jxl");
 declare_test_file!(upsampling2_permuted_toc, "upsampling2_permuted_toc.jxl");
+declare_test_file!(want_icc_xyb, "want_icc_xyb.jxl");
 declare_test_file!(with_icc, "with_icc.jxl");
 declare_test_file!(with_preview, "with_preview.jxl");
 declare_test_file!(

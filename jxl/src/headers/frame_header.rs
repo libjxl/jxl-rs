@@ -299,6 +299,7 @@ pub struct FrameHeaderNonserialized {
     pub have_timecode: bool,
     pub img_width: u32,
     pub img_height: u32,
+    pub is_preview: bool,
 }
 
 const H_SHIFT: [usize; 4] = [0, 1, 1, 0];
@@ -743,6 +744,10 @@ impl FrameHeader {
         if self.encoding != Encoding::VarDCT || !nonserialized.xyb_encoded {
             self.x_qm_scale = 2;
         }
+        if nonserialized.is_preview {
+            self.is_last = true;
+            self.can_be_referenced = false;
+        }
     }
 
     fn check(&self, nonserialized: &FrameHeaderNonserialized) -> Result<(), Error> {
@@ -858,6 +863,20 @@ impl FrameHeader {
 
         if !self.save_before_ct && !self.full_frame && self.frame_type == FrameType::ReferenceOnly {
             return Err(Error::NonPatchReferenceWithCrop);
+        }
+
+        if nonserialized.is_preview
+            && (self.frame_type != FrameType::RegularFrame
+                || self.lf_level != 0
+                || self.have_crop
+                || self.blending_info.mode != BlendingMode::Replace
+                || self
+                    .ec_blending_info
+                    .iter()
+                    .any(|info| info.mode != BlendingMode::Replace)
+                || self.save_as_reference != 0)
+        {
+            return Err(Error::InvalidPreviewFrame);
         }
         Ok(())
     }
