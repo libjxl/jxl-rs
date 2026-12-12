@@ -15,10 +15,13 @@ use crate::error::{Error, Result};
 use crate::frame::block_context_map::*;
 use crate::frame::color_correlation_map::COLOR_TILE_DIM_IN_BLOCKS;
 use crate::frame::quant_weights::DequantMatrices;
-use crate::frame::{HfGlobalState, HfMetadata, LfGlobalState, coeff_order};
+use crate::frame::{
+    GroupCoefficients, HfGlobalState, HfMetadata, LfGlobalState, VarDctCoeffCache, coeff_order,
+};
 use crate::headers::frame_header::FrameHeader;
 use crate::image::{Image, ImageRect, Rect, SignedSample};
 use crate::render::low_memory_pipeline::row_buffers::RowBuffer;
+use crate::util::sync::MutexGuard;
 use crate::util::tracing_wrappers::*;
 use crate::util::{
     CacheLine, CeilLog2, ShiftRightCeil, SmallVec, num_cache_lines_for, slice_from_cachelines_mut,
@@ -765,6 +768,72 @@ impl<'a, 'b> PassInfo<'a, 'b> {
     }
 }
 
+enum GroupCoeffBuf<'a> {
+    /// Complete cached group; entropy decoding is skipped.
+    Cached(MutexGuard<'a, Option<GroupCoefficients>>),
+    /// All passes decoded in this call and published directly into the cache entry.
+    WholeGroup {
+        cache_entry: MutexGuard<'a, Option<GroupCoefficients>>,
+        coeffs: GroupCoefficients,
+        pass_start_bits: SmallVec<usize, 4>,
+    },
+    /// Incremental multi-pass decode using `hf_global.hf_coefficients`; published on completion.
+    MultiPass {
+        cache_entry: Option<MutexGuard<'a, Option<GroupCoefficients>>>,
+        hf_coeffs: MutexGuard<'a, GroupCoefficients>,
+        pass_start_bits: SmallVec<usize, 4>,
+    },
+    /// Per-block scratch buffer (no cache, all passes decoded in this call).
+    PerBlock,
+}
+
+impl GroupCoeffBuf<'_> {
+    fn values_mut(&mut self) -> Option<&mut Vec<CacheLine>> {
+        match self {
+            Self::Cached(cache_entry) => Some(&mut cache_entry.as_mut().unwrap().values),
+            Self::WholeGroup { coeffs, .. } => Some(&mut coeffs.values),
+            Self::MultiPass { hf_coeffs, .. } => Some(&mut hf_coeffs.values),
+            Self::PerBlock => None,
+        }
+    }
+
+    fn finish(self, passes: &[(usize, BitReader)], total_passes: usize) {
+        let record_bits = |coeffs: &mut GroupCoefficients, pass_start_bits: &[usize]| {
+            for ((pass, br), start) in passes.iter().zip(pass_start_bits) {
+                debug_assert_eq!(*pass, coeffs.pass_bits.len());
+                coeffs.pass_bits.push(br.total_bits_read() - start);
+            }
+        };
+        match self {
+            Self::WholeGroup {
+                mut cache_entry,
+                mut coeffs,
+                pass_start_bits,
+            } => {
+                record_bits(&mut coeffs, &pass_start_bits);
+                if coeffs.pass_bits.len() == total_passes {
+                    *cache_entry = Some(coeffs);
+                }
+            }
+            Self::MultiPass {
+                cache_entry: Some(mut cache_entry),
+                mut hf_coeffs,
+                pass_start_bits,
+            } => {
+                record_bits(&mut hf_coeffs, &pass_start_bits);
+                if hf_coeffs.pass_bits.len() == total_passes {
+                    *cache_entry = Some(std::mem::take(&mut *hf_coeffs));
+                }
+            }
+            Self::Cached(_)
+            | Self::MultiPass {
+                cache_entry: None, ..
+            }
+            | Self::PerBlock => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn decode_vardct_group(
@@ -773,6 +842,7 @@ pub fn decode_vardct_group(
     frame_header: &FrameHeader,
     lf_global: &LfGlobalState,
     hf_global: &HfGlobalState,
+    cache: Option<&VarDctCoeffCache>,
     hf_meta: &HfMetadata,
     lf_image: &[Image<f32>; 3],
     quant_biases: &[f32; 4],
@@ -785,17 +855,57 @@ pub fn decode_vardct_group(
     let block_group_rect = frame_header.block_group_rect(group);
     debug!(?block_group_rect);
     let log_group_dim = frame_header.log_group_dim();
-    buffers.ensure_num_nzeros(passes.len());
-    let (pass_chunks, _) = buffers.num_nzeros_storage[..passes.len() * 3].as_chunks_mut::<3>();
+    let mut coeff_buf = match cache.map(|c| c[group].try_lock().unwrap()) {
+        Some(cache_entry) if cache_entry.is_some() => {
+            // Each reader continues into Modular data after the VarDCT payload.
+            let cached = cache_entry.as_ref().unwrap();
+            for (pass, br) in passes.iter_mut() {
+                br.skip_bits(cached.pass_bits[*pass])?;
+            }
+            GroupCoeffBuf::Cached(cache_entry)
+        }
+        Some(cache_entry) => {
+            let pass_start_bits = passes.iter().map(|(_, br)| br.total_bits_read()).collect();
+            if hf_global.hf_coefficients.is_empty() || passes.len() == hf_global.passes.len() {
+                GroupCoeffBuf::WholeGroup {
+                    cache_entry,
+                    coeffs: GroupCoefficients::default(),
+                    pass_start_bits,
+                }
+            } else {
+                GroupCoeffBuf::MultiPass {
+                    cache_entry: Some(cache_entry),
+                    hf_coeffs: hf_global.hf_coefficients[group].try_lock().unwrap(),
+                    pass_start_bits,
+                }
+            }
+        }
+        None if !hf_global.hf_coefficients.is_empty() && passes.len() < hf_global.passes.len() => {
+            GroupCoeffBuf::MultiPass {
+                cache_entry: None,
+                hf_coeffs: hf_global.hf_coefficients[group].try_lock().unwrap(),
+                pass_start_bits: SmallVec::new(),
+            }
+        }
+        None => GroupCoeffBuf::PerBlock,
+    };
 
-    let mut pass_info = passes
-        .iter_mut()
-        .zip(pass_chunks)
-        .zip(buffers.lz77_windows.iter_mut())
-        .map(|(((pass, br), nz), lz77_window)| {
-            PassInfo::new(hf_global, frame_header, *pass, br, nz, lz77_window)
-        })
-        .collect::<Result<SmallVec<_, 4>>>()?;
+    let mut pass_info = if matches!(coeff_buf, GroupCoeffBuf::Cached(_)) {
+        SmallVec::new()
+    } else {
+        let num_passes = passes.len();
+        buffers.ensure_num_nzeros(num_passes);
+        let (pass_chunks, _) = buffers.num_nzeros_storage[..num_passes * 3].as_chunks_mut::<3>();
+
+        passes
+            .iter_mut()
+            .zip(pass_chunks)
+            .zip(buffers.lz77_windows.iter_mut())
+            .map(|(((pass, br), nz), lz77_window)| {
+                PassInfo::new(hf_global, frame_header, *pass, br, nz, lz77_window)
+            })
+            .collect::<Result<SmallVec<_, 4>>>()?
+    };
 
     let scratch = &mut buffers.scratch;
     let color_correlation_params = lf_global.color_correlation_params.as_ref().unwrap();
@@ -818,23 +928,19 @@ pub fn decode_vardct_group(
     let quant_lf_rect = hf_meta.quant_lf.get_rect(block_group_rect);
     let block_context_map = lf_global.block_context_map.as_ref().unwrap();
     let use_i16 = hf_global.use_i16;
-    let is_multi_pass =
-        !hf_global.hf_coefficients.is_empty() && pass_info.len() < hf_global.passes.len();
-    let mut locked_coeffs = if is_multi_pass {
-        let mut guard = hf_global.hf_coefficients[group].try_lock().unwrap();
-        if guard.is_empty() {
-            let num_cache_lines = if use_i16 {
-                num_cache_lines_for::<i16>(GROUP_DIM * GROUP_DIM * 3)
-            } else {
-                num_cache_lines_for::<i32>(GROUP_DIM * GROUP_DIM * 3)
-            };
-            guard.try_reserve_exact(num_cache_lines)?;
-            guard.resize(num_cache_lines, CacheLine::default());
-        }
-        Some(guard)
-    } else {
-        None
-    };
+    let mut group_coeffs = coeff_buf.values_mut();
+    if let Some(values) = &mut group_coeffs
+        && values.is_empty()
+    {
+        let num_cache_lines = if use_i16 {
+            num_cache_lines_for::<i16>(GROUP_DIM * GROUP_DIM * 3)
+        } else {
+            num_cache_lines_for::<i32>(GROUP_DIM * GROUP_DIM * 3)
+        };
+        values.try_reserve_exact(num_cache_lines)?;
+        values.resize(num_cache_lines, CacheLine::default());
+    }
+    let use_group_coefficients = group_coeffs.is_some();
     let mut coeffs_offset = 0;
     let transform_buffer = &mut buffers.transform_buffer;
 
@@ -917,9 +1023,9 @@ pub fn decode_vardct_group(
                 (sbx[2] << hshift[2]) == bx && (sby[2] << vshift[2]) == by,
             ];
 
-            let (mut coeffs, offset) = match &mut locked_coeffs {
-                Some(locked) => (
-                    CoeffsMut::from_cachelines(&mut locked[..], use_i16, GROUP_DIM * GROUP_DIM),
+            let (mut coeffs, offset) = match &mut group_coeffs {
+                Some(values) => (
+                    CoeffsMut::from_cachelines(&mut values[..], use_i16, GROUP_DIM * GROUP_DIM),
                     coeffs_offset,
                 ),
                 None => (
@@ -928,8 +1034,13 @@ pub fn decode_vardct_group(
                 ),
             };
 
-            let mut block_nonzeros = if is_multi_pass { [1; 3] } else { [0; 3] };
+            let mut block_nonzeros = if use_group_coefficients {
+                [1; 3]
+            } else {
+                [0; 3]
+            };
 
+            // This loop is skipped if coeffs are cached.
             for PassInfo {
                 histogram_index,
                 reader,
@@ -974,7 +1085,7 @@ pub fn decode_vardct_group(
                     if nonzeros == 0 {
                         continue;
                     }
-                    if !is_multi_pass && block_nonzeros[c] == 0 {
+                    if !use_group_coefficients && block_nonzeros[c] == 0 {
                         coeffs.zero_channel(c, num_coeffs);
                     }
                     block_nonzeros[c] += nonzeros;
@@ -1029,22 +1140,20 @@ pub fn decode_vardct_group(
                     block_nonzeros,
                 )?;
             }
-            if is_multi_pass {
+            if use_group_coefficients {
                 coeffs_offset += num_coeffs;
             }
         }
     }
-    for (
-        PassInfo {
-            pass, br, reader, ..
-        },
-        lz77_window,
-    ) in pass_info.iter_mut().zip(buffers.lz77_windows.iter_mut())
-    {
-        let mut reader = std::mem::take(reader).unwrap();
+
+    // This loop is skipped if coeffs are cached.
+    for (pass_info, lz77_window) in pass_info.iter_mut().zip(&mut buffers.lz77_windows) {
+        let mut reader = pass_info.reader.take().unwrap();
         reader.reclaim_lz77_scratch(lz77_window);
-        reader.check_final_state(&hf_global.passes[*pass].histograms, br)?;
+        reader.check_final_state(&hf_global.passes[pass_info.pass].histograms, pass_info.br)?;
     }
+    drop(pass_info);
+    coeff_buf.finish(passes, hf_global.passes.len());
     Ok(())
 }
 
