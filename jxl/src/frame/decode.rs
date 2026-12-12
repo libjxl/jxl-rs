@@ -17,7 +17,7 @@ use super::modular::{
 };
 use super::quant_weights::DequantMatrices;
 use super::quantizer::{LfQuantFactors, QuantizerParams};
-use super::{HfMetaSplitter, HfMetaViews, LfImageSplitter};
+use super::{HfGroupCoefficients, HfMetaSplitter, HfMetaViews, LfImageSplitter};
 use crate::bit_reader::BitReader;
 use crate::entropy_coding::decode::Histograms;
 use crate::error::{Error, Result};
@@ -267,7 +267,7 @@ impl Frame {
             Some(
                 (0..num_ref_channels)
                     .map(|_| Image::new(sz))
-                    .collect::<Result<Vec<_>>>()?,
+                    .collect::<std::result::Result<Vec<_>, _>>()?,
             )
         } else {
             None
@@ -518,7 +518,7 @@ impl Frame {
                 splitter_lf.borrow_rect(1, r),
                 splitter_lf.borrow_rect(2, r),
             ];
-            let mut quant_lf_view = splitter_hf.quant_lf.borrow_typed_rect::<u8>(r);
+            let mut quant_lf_view = splitter_hf.quant_lf.borrow_rect(r);
             decode_vardct_lf(
                 group,
                 header,
@@ -548,11 +548,11 @@ impl Frame {
             info!("decoding HF metadata with group id {}", group);
             let splitter_hf = hf_meta_splitter.as_ref().unwrap();
             let mut hf_views = HfMetaViews {
-                ytox_map: splitter_hf.ytox_map.borrow_typed_rect::<i8>(cr),
-                ytob_map: splitter_hf.ytob_map.borrow_typed_rect::<i8>(cr),
-                raw_quant_map: splitter_hf.raw_quant_map.borrow_typed_rect::<i32>(r),
-                transform_map: splitter_hf.transform_map.borrow_typed_rect::<u8>(r),
-                epf_map: splitter_hf.epf_map.borrow_typed_rect::<u8>(r),
+                ytox_map: splitter_hf.ytox_map.borrow_rect(cr),
+                ytob_map: splitter_hf.ytob_map.borrow_rect(cr),
+                raw_quant_map: splitter_hf.raw_quant_map.borrow_rect(r),
+                transform_map: splitter_hf.transform_map.borrow_rect(r),
+                epf_map: splitter_hf.epf_map.borrow_rect(r),
             };
             decode_hf_metadata(
                 group,
@@ -645,7 +645,7 @@ impl Frame {
                 vec![]
             } else {
                 (0..self.header.num_groups())
-                    .map(|_| Ok(Mutex::new(Vec::new())))
+                    .map(|_| Ok(Mutex::new(HfGroupCoefficients::default())))
                     .collect::<Result<_>>()?
             };
 

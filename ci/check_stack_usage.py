@@ -165,6 +165,8 @@ def is_jxl_symbol(demangled_name: str) -> bool:
         or demangled_name.startswith("<jxl_transforms::")
         or demangled_name.startswith("jxl_simd::")
         or demangled_name.startswith("<jxl_simd::")
+        or demangled_name.startswith("plane_buffer::")
+        or demangled_name.startswith("<plane_buffer::")
     )
 
 

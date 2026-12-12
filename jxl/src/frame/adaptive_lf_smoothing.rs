@@ -9,8 +9,7 @@ use num_traits::abs;
 use crate::api::JxlParallelRunner;
 use crate::error::Result;
 use crate::headers::frame_header::FrameHeader;
-use crate::image::{Image, Rect};
-use crate::render::buffer_splitter::{OutputChannelRef, OutputChannelSplitter};
+use crate::image::{Image, ImageRectRef, ImageRectSplitter, Rect};
 
 #[allow(clippy::excessive_precision)]
 const W_SIDE: f32 = 0.20345139757231578;
@@ -118,7 +117,7 @@ simd_function!(
         lf_image: &[Image<f32>; 3],
         r: Rect,
         inv_dc: [f32; 3],
-        out_refs: &mut [OutputChannelRef<'_, '_>; 3],
+        out_refs: &mut [ImageRectRef<'_, '_, f32>; 3],
     ) {
         if r.size.0 == 0 {
             return;
@@ -134,11 +133,7 @@ simd_function!(
         for ly in 0..r.size.1 {
             let gy = r.origin.1 + ly;
             let [out0, out1, out2] = out_refs;
-            let rows = [
-                out0.typed_row_mut::<f32>(ly),
-                out1.typed_row_mut::<f32>(ly),
-                out2.typed_row_mut::<f32>(ly),
-            ];
+            let rows = [out0.row_mut(ly), out1.row_mut(ly), out2.row_mut(ly)];
 
             if gy == 0 || gy == ysize - 1 {
                 for c in 0..3 {
@@ -203,18 +198,18 @@ pub fn adaptive_lf_smoothing(
     let mut smoothed1 = Image::<f32>::new((xsize, ysize))?;
     let mut smoothed2 = Image::<f32>::new((xsize, ysize))?;
 
-    let splitter0 = OutputChannelSplitter::from_image(&mut smoothed0);
-    let splitter1 = OutputChannelSplitter::from_image(&mut smoothed1);
-    let splitter2 = OutputChannelSplitter::from_image(&mut smoothed2);
+    let splitter0 = ImageRectSplitter::new(&mut smoothed0);
+    let splitter1 = ImageRectSplitter::new(&mut smoothed1);
+    let splitter2 = ImageRectSplitter::new(&mut smoothed2);
 
     let num_lf_groups = frame_header.num_lf_groups();
 
     parallel_runner.run_ordered(num_lf_groups, None, &|g| {
         let r = frame_header.lf_group_rect(g);
         let mut out_refs = [
-            splitter0.borrow_typed_rect::<f32>(r),
-            splitter1.borrow_typed_rect::<f32>(r),
-            splitter2.borrow_typed_rect::<f32>(r),
+            splitter0.borrow_rect(r),
+            splitter1.borrow_rect(r),
+            splitter2.borrow_rect(r),
         ];
 
         if frame_header.is444() {
@@ -245,7 +240,7 @@ pub fn adaptive_lf_smoothing(
                 for ly in 0..rect_h {
                     let log_y = log_y0 + ly;
                     let phys_y = r.origin.1 + ly;
-                    let out_row = out_ref.typed_row_mut::<f32>(ly);
+                    let out_row = out_ref.row_mut(ly);
 
                     if ysize_c <= 2 || log_y == 0 || log_y == ysize_c - 1 {
                         let in_row = lf_image[c].row(phys_y);

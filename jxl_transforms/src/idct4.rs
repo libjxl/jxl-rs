@@ -84,22 +84,3 @@ pub(super) fn do_idct_4_rowblock<D: SimdDescriptor>(
     v2.store_array(&mut data[row_stride * (2 % D::F32Vec::LEN) + (2 / D::F32Vec::LEN)]);
     v3.store_array(&mut data[row_stride * (3 % D::F32Vec::LEN) + (3 / D::F32Vec::LEN)]);
 }
-
-#[inline(always)]
-pub(super) fn do_idct_4_trh<D: SimdDescriptor>(
-    d: D,
-    data: &mut [<D::F32Vec as F32SimdVec>::UnderlyingArray],
-) {
-    let row_stride = 2 / D::F32Vec::LEN;
-    assert!(data.len() > 3 * row_stride);
-    const { assert!(2usize.is_multiple_of(D::F32Vec::LEN)) };
-    let mut v0 = D::F32Vec::load_array(d, &data[row_stride * 0]);
-    let mut v1 = D::F32Vec::load_array(d, &data[row_stride * 2]);
-    let mut v2 = D::F32Vec::load_array(d, &data[row_stride * 1]);
-    let mut v3 = D::F32Vec::load_array(d, &data[row_stride * 3]);
-    (v0, v1, v2, v3) = idct_4(d, v0, v1, v2, v3);
-    v0.store_array(&mut data[row_stride * 0]);
-    v1.store_array(&mut data[row_stride * 1]);
-    v2.store_array(&mut data[row_stride * 2]);
-    v3.store_array(&mut data[row_stride * 3]);
-}

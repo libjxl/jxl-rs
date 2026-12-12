@@ -509,7 +509,12 @@ impl RenderPipeline for LowMemoryRenderPipeline {
                     let output_size = s
                         .output_viewport
                         .map_or(channel_size, |viewport| viewport.size);
-                    s.check_buffer_size(output_size, buffers[s.output_buffer_index].as_ref())?
+                    s.check_buffer_size(
+                        output_size,
+                        buffers[s.output_buffer_index]
+                            .as_ref()
+                            .map(|b| b.byte_size()),
+                    )?
                 }
                 _ => {}
             }

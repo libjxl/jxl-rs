@@ -4,6 +4,7 @@
 // license that can be found in the LICENSE file.
 
 mod idct2d;
+pub mod lf_upsample;
 mod reinterpreting_dct2d;
 pub mod transform;
 pub mod transform_map;
@@ -29,6 +30,7 @@ mod reinterpreting_dct8;
 
 pub use idct2d::*;
 pub use idct_large::*;
+pub use lf_upsample::lf_only_to_out;
 use reinterpreting_dct16::*;
 use reinterpreting_dct2::*;
 pub use reinterpreting_dct2d::*;

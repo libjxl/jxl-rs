@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use crate::api::{JxlColorType, JxlDataFormat, JxlOutputBuffer};
+use crate::api::{JxlColorType, JxlDataFormat};
 use crate::error::{Error, Result};
 use crate::headers::Orientation;
 use crate::image::{DataTypeTag, Rect};
@@ -100,18 +100,18 @@ impl SaveStage {
     pub fn check_buffer_size(
         &self,
         size: (usize, usize),
-        buffer: Option<&JxlOutputBuffer>,
+        buffer_byte_size: Option<(usize, usize)>,
     ) -> Result<()> {
-        let Some(buf) = buffer else {
+        let Some(byte_size) = buffer_byte_size else {
             return Ok(());
         };
         let osize = self.orientation.map_size(size);
 
         let expected_w = self.bytes_per_pixel() * osize.0;
-        if buf.byte_size() != (expected_w, osize.1) {
+        if byte_size != (expected_w, osize.1) {
             return Err(Error::InvalidOutputBufferSize(
-                buf.byte_size().0,
-                buf.byte_size().1,
+                byte_size.0,
+                byte_size.1,
                 osize.0,
                 osize.1,
                 self.color_type,
