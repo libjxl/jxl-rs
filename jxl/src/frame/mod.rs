@@ -195,7 +195,7 @@ impl DecoderState {
         if !self.allow_16bit_modular_buffers {
             return ModularStorage::I32;
         }
-        if self.file_header.image_metadata.modular_16bit_sufficient {
+        if self.file_header.image_metadata.modular_16bit_sufficient && !self.high_precision {
             ModularStorage::I16
         } else {
             ModularStorage::I32
