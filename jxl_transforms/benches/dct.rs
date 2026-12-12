@@ -9,49 +9,69 @@ use criterion::measurement::Measurement;
 use criterion::{criterion_group, criterion_main, BenchmarkGroup, BenchmarkId, Criterion};
 use jxl_simd::{bench_all_instruction_sets, SimdDescriptor};
 use jxl_transforms::*;
+use plane_buffer::{Image, Rect};
 
 const MAX_COEFF_AREA: usize = 256 * 256;
 
 fn bench_idct2d<D: SimdDescriptor>(d: D, c: &mut BenchmarkGroup<'_, impl Measurement>, name: &str) {
     let mut data = vec![1.0; MAX_COEFF_AREA];
+    let mut out = Image::<f32>::new((256, 256)).unwrap();
     let mut scratch = IdctLargeScratch::default();
 
-    macro_rules! run {
-        ($fun: ident, $name: literal, $sz: expr $(, $scratch:ident)?) => {
+    macro_rules! run_inplace {
+        ($fun: ident, $name: literal, $sz: expr) => {
             let id = BenchmarkId::new(name, format_args!("{}", $name));
             c.bench_function(id, |b| {
                 b.iter(|| {
                     d.call(
                         #[inline(always)]
-                        |d| $fun(d, &mut data[..$sz] $(, &mut $scratch)?),
+                        |d| $fun(d, &mut data[..$sz]),
                     );
                 })
             });
         };
     }
 
-    run!(idct2d_2_2, "2x2", 2 * 2);
-    run!(idct2d_4_4, "4x4", 4 * 4);
-    run!(idct2d_4_8, "4x8", 4 * 8);
-    run!(idct2d_8_4, "8x4", 4 * 8);
-    run!(idct2d_8_8, "8x8", 8 * 8);
-    run!(idct2d_16_8, "16x8", 16 * 8);
-    run!(idct2d_8_16, "8x16", 8 * 16);
-    run!(idct2d_16_16, "16x16", 16 * 16);
-    run!(idct2d_32_8, "32x8", 32 * 8);
-    run!(idct2d_8_32, "8x32", 8 * 32);
-    run!(idct2d_32_16, "32x16", 32 * 16);
-    run!(idct2d_16_32, "16x32", 16 * 32);
-    run!(idct2d_32_32, "32x32", 32 * 32);
-    run!(idct2d_64_32, "64x32", 64 * 32);
-    run!(idct2d_32_64, "32x64", 32 * 64);
-    run!(idct2d_64_64, "64x64", 64 * 64);
-    run!(idct2d_128_64, "128x64", 128 * 64, scratch);
-    run!(idct2d_64_128, "64x128", 64 * 128, scratch);
-    run!(idct2d_128_128, "128x128", 128 * 128, scratch);
-    run!(idct2d_256_128, "256x128", 256 * 128, scratch);
-    run!(idct2d_128_256, "128x256", 128 * 256, scratch);
-    run!(idct2d_256_256, "256x256", 256 * 256, scratch);
+    macro_rules! run {
+        ($fun: ident, $name: literal, $r: expr, $c: expr $(, $scratch:ident)?) => {
+            let id = BenchmarkId::new(name, format_args!("{}", $name));
+            c.bench_function(id, |b| {
+                let mut out_rect = out.get_rect_mut(Rect {
+                    origin: (0, 0),
+                    size: ($c, $r),
+                });
+                b.iter(|| {
+                    d.call(
+                        #[inline(always)]
+                        |d| $fun(d, &mut data[..$r * $c], &mut out_rect $(, &mut $scratch)?),
+                    );
+                })
+            });
+        };
+    }
+
+    run_inplace!(idct2d_2_2, "2x2", 2 * 2);
+    run_inplace!(idct2d_4_4, "4x4", 4 * 4);
+    run_inplace!(idct2d_4_8, "4x8", 4 * 8);
+    run_inplace!(idct2d_8_4, "8x4", 4 * 8);
+    run!(idct2d_8_8, "8x8", 8, 8);
+    run!(idct2d_16_8, "16x8", 16, 8);
+    run!(idct2d_8_16, "8x16", 8, 16);
+    run!(idct2d_16_16, "16x16", 16, 16);
+    run!(idct2d_32_8, "32x8", 32, 8);
+    run!(idct2d_8_32, "8x32", 8, 32);
+    run!(idct2d_32_16, "32x16", 32, 16);
+    run!(idct2d_16_32, "16x32", 16, 32);
+    run!(idct2d_32_32, "32x32", 32, 32);
+    run!(idct2d_64_32, "64x32", 64, 32, scratch);
+    run!(idct2d_32_64, "32x64", 32, 64, scratch);
+    run!(idct2d_64_64, "64x64", 64, 64, scratch);
+    run!(idct2d_128_64, "128x64", 128, 64, scratch);
+    run!(idct2d_64_128, "64x128", 64, 128, scratch);
+    run!(idct2d_128_128, "128x128", 128, 128, scratch);
+    run!(idct2d_256_128, "256x128", 256, 128, scratch);
+    run!(idct2d_128_256, "128x256", 128, 256, scratch);
+    run!(idct2d_256_256, "256x256", 256, 256, scratch);
 }
 
 fn bench_reinterpreting_dct<D: SimdDescriptor>(

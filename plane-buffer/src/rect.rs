@@ -4,7 +4,11 @@
 // license that can be found in the LICENSE file.
 
 use super::DataTypeTag;
-use crate::util::ShiftRightCeil;
+
+#[inline(always)]
+fn shrc(v: usize, shift: u8) -> usize {
+    if v == 0 { 0 } else { ((v - 1) >> shift) + 1 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rect {
@@ -25,10 +29,12 @@ impl Rect {
         }
     }
 
+    #[inline(always)]
     pub fn to_byte_rect(&self, data_type: DataTypeTag) -> Rect {
         self.to_byte_rect_sz(data_type.size())
     }
 
+    #[inline(always)]
     pub fn to_byte_rect_sz(&self, sz: usize) -> Rect {
         Rect {
             origin: (self.origin.0.checked_mul(sz).unwrap(), self.origin.1),
@@ -47,8 +53,8 @@ impl Rect {
         Rect {
             origin: (self.origin.0 >> downsample.0, self.origin.1 >> downsample.1),
             size: (
-                self.size.0.shrc(downsample.0),
-                self.size.1.shrc(downsample.1),
+                shrc(self.size.0, downsample.0),
+                shrc(self.size.1, downsample.1),
             ),
         }
     }
@@ -90,6 +96,9 @@ impl Rect {
     }
 
     pub fn intersects(&self, other: &Rect) -> bool {
+        if self.size.0 == 0 || self.size.1 == 0 || other.size.0 == 0 || other.size.1 == 0 {
+            return false;
+        }
         let end_x = |r: &Rect| r.origin.0 as u128 + r.size.0 as u128;
         let end_y = |r: &Rect| r.origin.1 as u128 + r.size.1 as u128;
         end_x(self) > other.origin.0 as u128

@@ -9,7 +9,7 @@ use test_log::test;
 use super::*;
 use crate::error::Result;
 use crate::features::epf::SigmaSource;
-use crate::image::Image;
+use crate::image::{Image, ImageTestExt};
 use crate::util::SharedSnapshot;
 use crate::util::sync::Arc;
 

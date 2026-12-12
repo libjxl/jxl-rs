@@ -6,10 +6,10 @@
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
-use super::{ImageDataType, OwnedRawImage, RawImageRect, RawImageRectMut, Rect};
-use crate::error::{Error, Result};
-use crate::image::internal::{DistinctRowsIndexes, MAX_IMAGE_ALIGN};
-use crate::util::tracing_wrappers::*;
+use super::internal::{DistinctRowsIndexes, MAX_IMAGE_ALIGN};
+use super::{
+    ImageDataType, ImageError, OwnedRawImage, RawImageRect, RawImageRectMut, Rect, Result,
+};
 
 #[repr(transparent)]
 pub struct Image<T: ImageDataType> {
@@ -19,13 +19,12 @@ pub struct Image<T: ImageDataType> {
 }
 
 impl<T: ImageDataType> Image<T> {
-    #[instrument(ret, err)]
     pub fn new(size: (usize, usize)) -> Result<Image<T>> {
         let s = T::DATA_TYPE_ID.size();
         let byte_width = size
             .0
             .checked_mul(s)
-            .ok_or(Error::ImageSizeTooLarge(size.0, size.1))?;
+            .ok_or(ImageError::SizeTooLarge(size.0, size.1))?;
         let img = OwnedRawImage::new((byte_width, size.1))?;
         Ok(Self::from_raw(img))
     }
@@ -38,6 +37,7 @@ impl<T: ImageDataType> Image<T> {
         Ok(ret)
     }
 
+    #[inline(always)]
     pub fn size(&self) -> (usize, usize) {
         (
             self.raw.byte_size().0 / T::DATA_TYPE_ID.size(),
@@ -54,12 +54,52 @@ impl<T: ImageDataType> Image<T> {
         }
     }
 
+    #[inline(always)]
     pub fn get_rect_mut(&mut self, rect: Rect) -> ImageRectMut<'_, T> {
-        ImageRectMut::from_raw(self.raw.get_rect_mut(rect.to_byte_rect(T::DATA_TYPE_ID)))
+        // Safety note: `self.raw.data` is aligned to `T::DATA_TYPE_ID.size()` by `self`'s safety
+        // invariant, and `to_byte_rect` scales `origin.0` and `size.0` by `T::DATA_TYPE_ID.size()`,
+        // so the sub-rect preserves alignment.
+        let raw = self.raw.get_rect_mut(rect.to_byte_rect(T::DATA_TYPE_ID));
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRectMut {
+            raw,
+            _ph: PhantomData,
+        }
     }
 
+    #[inline(always)]
     pub fn get_rect(&self, rect: Rect) -> ImageRect<'_, T> {
-        ImageRect::from_raw(self.raw.get_rect(rect.to_byte_rect(T::DATA_TYPE_ID)))
+        // Safety note: `self.raw.data` is aligned to `T::DATA_TYPE_ID.size()` by `self`'s safety
+        // invariant, and `to_byte_rect` scales `origin.0` and `size.0` by `T::DATA_TYPE_ID.size()`,
+        // so the sub-rect preserves alignment.
+        let raw = self.raw.get_rect(rect.to_byte_rect(T::DATA_TYPE_ID));
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRect {
+            raw,
+            _ph: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_rect(&self) -> ImageRect<'_, T> {
+        // Safety note: follows directly from `self`'s alignment invariant.
+        let raw = self.raw.as_rect();
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRect {
+            raw,
+            _ph: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_rect_mut(&mut self) -> ImageRectMut<'_, T> {
+        // Safety note: follows directly from `self`'s alignment invariant.
+        let raw = self.raw.as_rect_mut();
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRectMut {
+            raw,
+            _ph: PhantomData,
+        }
     }
 
     pub fn try_clone(&self) -> Result<Self> {
@@ -70,6 +110,7 @@ impl<T: ImageDataType> Image<T> {
         self.raw
     }
 
+    #[inline(always)]
     pub fn from_raw(raw: OwnedRawImage) -> Self {
         const { assert!(MAX_IMAGE_ALIGN.is_multiple_of(T::DATA_TYPE_ID.size())) };
         assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
@@ -131,10 +172,20 @@ pub struct ImageRect<'a, T: ImageDataType> {
 }
 
 impl<'a, T: ImageDataType> ImageRect<'a, T> {
+    #[inline(always)]
     pub fn rect(&self, rect: Rect) -> ImageRect<'a, T> {
-        Self::from_raw(self.raw.rect(rect.to_byte_rect(T::DATA_TYPE_ID)))
+        // Safety note: `self.raw.data` is aligned to `T::DATA_TYPE_ID.size()` by `self`'s safety
+        // invariant, and `to_byte_rect` scales `origin.0` and `size.0` by `T::DATA_TYPE_ID.size()`,
+        // so the sub-rect preserves alignment.
+        let raw = self.raw.rect(rect.to_byte_rect(T::DATA_TYPE_ID));
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRect {
+            raw,
+            _ph: PhantomData,
+        }
     }
 
+    #[inline(always)]
     pub fn size(&self) -> (usize, usize) {
         (
             self.raw.byte_size().0 / T::DATA_TYPE_ID.size(),
@@ -163,6 +214,7 @@ impl<'a, T: ImageDataType> ImageRect<'a, T> {
         self.raw
     }
 
+    #[inline(always)]
     pub fn from_raw(raw: RawImageRect<'a>) -> Self {
         const { assert!(MAX_IMAGE_ALIGN.is_multiple_of(T::DATA_TYPE_ID.size())) };
         assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
@@ -181,10 +233,20 @@ pub struct ImageRectMut<'a, T: ImageDataType> {
 }
 
 impl<'a, T: ImageDataType> ImageRectMut<'a, T> {
-    pub fn rect(&'a mut self, rect: Rect) -> ImageRectMut<'a, T> {
-        Self::from_raw(self.raw.rect_mut(rect.to_byte_rect(T::DATA_TYPE_ID)))
+    #[inline(always)]
+    pub fn rect(&mut self, rect: Rect) -> ImageRectMut<'_, T> {
+        // Safety note: `self.raw.data` is aligned to `T::DATA_TYPE_ID.size()` by `self`'s safety
+        // invariant, and `to_byte_rect` scales `origin.0` and `size.0` by `T::DATA_TYPE_ID.size()`,
+        // so the sub-rect preserves alignment.
+        let raw = self.raw.rect_mut(rect.to_byte_rect(T::DATA_TYPE_ID));
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRectMut {
+            raw,
+            _ph: PhantomData,
+        }
     }
 
+    #[inline(always)]
     pub fn size(&self) -> (usize, usize) {
         (
             self.raw.byte_size().0 / T::DATA_TYPE_ID.size(),
@@ -216,14 +278,22 @@ impl<'a, T: ImageDataType> ImageRectMut<'a, T> {
         unsafe { I::transmute_rows(rows) }
     }
 
-    pub fn as_rect(&'a self) -> ImageRect<'a, T> {
-        ImageRect::from_raw(self.raw.as_rect())
+    #[inline(always)]
+    pub fn as_rect(&self) -> ImageRect<'_, T> {
+        // Safety note: follows directly from `self`'s alignment invariant.
+        let raw = self.raw.as_rect();
+        debug_assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));
+        ImageRect {
+            raw,
+            _ph: PhantomData,
+        }
     }
 
     pub fn into_raw(self) -> RawImageRectMut<'a> {
         self.raw
     }
 
+    #[inline(always)]
     pub fn from_raw(raw: RawImageRectMut<'a>) -> Self {
         const { assert!(MAX_IMAGE_ALIGN.is_multiple_of(T::DATA_TYPE_ID.size())) };
         assert!(raw.data.is_aligned(T::DATA_TYPE_ID.size()));

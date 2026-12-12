@@ -4,9 +4,9 @@
 // license that can be found in the LICENSE file.
 
 use jxl_simd::{F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, simd_function};
-use jxl_transforms::IdctLargeScratch;
 use jxl_transforms::transform::*;
 use jxl_transforms::transform_map::*;
+use jxl_transforms::{IdctLargeScratch, lf_only_to_out};
 use num_traits::Float;
 
 use crate::bit_reader::BitReader;
@@ -339,24 +339,34 @@ fn dequant_channel<D: SimdDescriptor, S: SignedSample>(
     cfl: Option<(f32, &[f32])>,
     block_c: &mut [f32],
 ) {
+    let size = dequant_matrix.len();
     let dm_mul = D::F32Vec::splat(d, scaled_dequant);
+    let qblock_c = &qblock_c[..size];
+    let block_c = &mut block_c[..size];
     if let Some((cc_mul, block_y)) = cfl {
         let cc_vec = D::F32Vec::splat(d, cc_mul);
-        for k in (0..dequant_matrix.len()).step_by(D::F32Vec::LEN) {
-            let mul = D::F32Vec::load(d, &dequant_matrix[k..]) * dm_mul;
-            let quantized = S::load_simd(qblock_c, d, k);
+        for (((dm, qb), by), dst) in dequant_matrix
+            .chunks_exact(D::F32Vec::LEN)
+            .zip(qblock_c.chunks_exact(D::F32Vec::LEN))
+            .zip(block_y[..size].chunks_exact(D::F32Vec::LEN))
+            .zip(block_c.chunks_exact_mut(D::F32Vec::LEN))
+        {
+            let mul = D::F32Vec::load(d, dm) * dm_mul;
+            let quantized = S::load_simd(qb, d);
             let dequant_c = adjust_quant_bias(d, quantized, bias_c, bias_num) * mul;
-            let dequant_y = D::F32Vec::load(d, &block_y[k..]);
-            cc_vec
-                .mul_add(dequant_y, dequant_c)
-                .store(&mut block_c[k..]);
+            let dequant_y = D::F32Vec::load(d, by);
+            cc_vec.mul_add(dequant_y, dequant_c).store(dst);
         }
     } else {
-        for k in (0..dequant_matrix.len()).step_by(D::F32Vec::LEN) {
-            let mul = D::F32Vec::load(d, &dequant_matrix[k..]) * dm_mul;
-            let quantized = S::load_simd(qblock_c, d, k);
+        for ((dm, qb), dst) in dequant_matrix
+            .chunks_exact(D::F32Vec::LEN)
+            .zip(qblock_c.chunks_exact(D::F32Vec::LEN))
+            .zip(block_c.chunks_exact_mut(D::F32Vec::LEN))
+        {
+            let mul = D::F32Vec::load(d, dm) * dm_mul;
+            let quantized = S::load_simd(qb, d);
             let dequant = adjust_quant_bias(d, quantized, bias_c, bias_num) * mul;
-            dequant.store(&mut block_c[k..]);
+            dequant.store(dst);
         }
     }
 }
@@ -409,8 +419,11 @@ fn dequant_block_impl<D: SimdDescriptor, S: SignedSample>(
         if nz[c] == 0 {
             if has_cfl {
                 let cc_vec = D::F32Vec::splat(d, cc_mul);
-                for k in (0..size).step_by(D::F32Vec::LEN) {
-                    (D::F32Vec::load(d, &block_y[k..]) * cc_vec).store(&mut block_c[k..]);
+                for (by, dst) in block_y[..size]
+                    .chunks_exact(D::F32Vec::LEN)
+                    .zip(block_c[..size].chunks_exact_mut(D::F32Vec::LEN))
+                {
+                    (D::F32Vec::load(d, by) * cc_vec).store(dst);
                 }
             } else {
                 block_c[..size].fill(0.0);
@@ -512,13 +525,89 @@ fn copy_lf_rows<const XS: usize>(
 }
 
 #[inline(always)]
-fn copy_block_rows<const W: usize>(
-    src: &[f32],
-    output_rect: &mut crate::image::ImageRectMut<f32>,
-    h: usize,
+fn copy_lf_block(
+    xs: usize,
+    ys: usize,
+    lf: &mut [f32],
+    rect: &ImageRect<f32>,
+    x0: usize,
+    y0: usize,
 ) {
-    for (i, chunk) in src.chunks_exact(W).take(h).enumerate() {
-        output_rect.row(i)[..W].copy_from_slice(chunk);
+    match (xs, ys) {
+        (1, 1) => lf[0] = rect.row(y0)[x0],
+        (1, _) => copy_lf_rows::<1>(lf, rect, x0, y0, ys),
+        (2, _) => copy_lf_rows::<2>(lf, rect, x0, y0, ys),
+        (4, _) => copy_lf_rows::<4>(lf, rect, x0, y0, ys),
+        (8, _) => copy_lf_rows::<8>(lf, rect, x0, y0, ys),
+        (16, _) => copy_lf_rows::<16>(lf, rect, x0, y0, ys),
+        (32, _) => copy_lf_rows::<32>(lf, rect, x0, y0, ys),
+        _ => unreachable!(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn prepare_lf_only(
+    c: usize,
+    xs: usize,
+    ys: usize,
+    x0: usize,
+    y0: usize,
+    cc_mul: Option<f32>,
+    lf_rects: &[ImageRect<f32>; 3],
+    lf: &mut [f32],
+) {
+    if let Some(cc_mul) = cc_mul {
+        let rect_c = &lf_rects[c];
+        let rect_y = &lf_rects[1];
+        if xs == 1 && ys == 1 {
+            lf[0] = rect_c.row(y0)[x0] - cc_mul * rect_y.row(y0)[x0];
+        } else {
+            for y in 0..ys {
+                let rc = &rect_c.row(y0 + y)[x0..x0 + xs];
+                let ry = &rect_y.row(y0 + y)[x0..x0 + xs];
+                let dst = &mut lf[y * xs..(y + 1) * xs];
+                for x in 0..xs {
+                    dst[x] = rc[x] - cc_mul * ry[x];
+                }
+            }
+        }
+    } else {
+        copy_lf_block(xs, ys, lf, &lf_rects[c], x0, y0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn transform_lf_only_channel<D: SimdDescriptor>(
+    d: D,
+    c: usize,
+    xs: usize,
+    ys: usize,
+    x0: usize,
+    y0: usize,
+    cc_mul: Option<f32>,
+    lf_rects: &[ImageRect<f32>; 3],
+    scratch: &mut [f32],
+    pixels: &mut [Image<f32>; 3],
+    downsampled_rect: Rect,
+) {
+    let (lf, tmp) = scratch.split_at_mut(64);
+    prepare_lf_only(c, xs, ys, x0, y0, cc_mul, lf_rects, lf);
+    if let Some(cc_mul) = cc_mul {
+        let (out_img, y_img) = if c == 0 {
+            let (p0, rest) = pixels.split_at_mut(1);
+            (&mut p0[0], &rest[0])
+        } else {
+            let (head, p2) = pixels.split_at_mut(2);
+            (&mut p2[0], &head[1])
+        };
+        let mut out_rect = out_img.get_rect_mut(downsampled_rect);
+        let y_rect = y_img.get_rect(downsampled_rect);
+        lf_only_to_out(d, xs, ys, lf, tmp, &mut out_rect, Some((cc_mul, &y_rect)));
+    } else {
+        let mut out_rect = pixels[c].get_rect_mut(downsampled_rect);
+        lf_only_to_out(d, xs, ys, lf, tmp, &mut out_rect, None);
     }
 }
 
@@ -558,14 +647,34 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
         (sbx[1] << hshift[1]) == bx && (sby[1] << vshift[1]) == by,
         (sbx[2] << hshift[2]) == bx && (sby[2] << vshift[2]) == by,
     ];
-    let dc_only = [
-        num_blocks == 1 && nz[0] == 0 && (nz[1] == 0 || x_cc_mul == 0.0),
-        num_blocks == 1 && nz[1] == 0,
-        num_blocks == 1 && nz[2] == 0 && (nz[1] == 0 || b_cc_mul == 0.0),
-    ];
-    if !dc_only[0] || !dc_only[1] || !dc_only[2] {
+    let has_zero = nz[0] == 0 || nz[1] == 0 || nz[2] == 0;
+    let xs = covered_blocks_x(transform_type) as usize;
+    let ys = covered_blocks_y(transform_type) as usize;
+    let (skip_ac, has_cfl) = if has_zero && xs <= 8 && ys <= 8 {
+        let has_cfl = [
+            nz[1] > 0 && x_cc_mul != 0.0,
+            false,
+            nz[1] > 0 && b_cc_mul != 0.0,
+        ];
+        let same_y = [
+            active[1] && hshift[0] == hshift[1] && vshift[0] == vshift[1],
+            true,
+            active[1] && hshift[2] == hshift[1] && vshift[2] == vshift[1],
+        ];
+        (
+            [
+                nz[0] == 0 && (!has_cfl[0] || same_y[0]),
+                nz[1] == 0,
+                nz[2] == 0 && (!has_cfl[2] || same_y[2]),
+            ],
+            has_cfl,
+        )
+    } else {
+        ([false; 3], [false; 3])
+    };
+    if !skip_ac[0] || !skip_ac[1] || !skip_ac[2] {
         for (c, b) in transform_buffer.iter_mut().enumerate() {
-            if active[c] && !dc_only[c] && b.len() < num_coeffs {
+            if active[c] && !skip_ac[c] && b.len() < num_coeffs {
                 b.resize(num_coeffs, 0.0);
             }
         }
@@ -586,11 +695,9 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
             transform_buffer,
             active,
             nz,
-            dc_only,
+            skip_ac,
         );
     }
-    let xs = covered_blocks_x(transform_type) as usize;
-    let ys = covered_blocks_y(transform_type) as usize;
     for c in [1, 0, 2] {
         if !active[c] {
             continue;
@@ -602,46 +709,44 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
             ),
             size: block_rect.size,
         };
-        if dc_only[c] {
-            let dc = lf_rects[c].row(sby[c])[sbx[c]];
-            let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
-            let row_val = [dc; 8];
-            for i in 0..8 {
-                output_rect.row(i)[..8].copy_from_slice(&row_val);
+        if skip_ac[c] {
+            if num_blocks == 1 && !has_cfl[c] {
+                let dc = lf_rects[c].row(sby[c])[sbx[c]];
+                let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
+                let row_val = [dc; 8];
+                for i in 0..8 {
+                    output_rect.row(i)[..8].copy_from_slice(&row_val);
+                }
+                continue;
             }
+            let cc_mul = has_cfl[c].then_some(if c == 0 { x_cc_mul } else { b_cc_mul });
+            transform_lf_only_channel(
+                d,
+                c,
+                xs,
+                ys,
+                sbx[c],
+                sby[c],
+                cc_mul,
+                lf_rects,
+                scratch,
+                pixels,
+                downsampled_rect,
+            );
             continue;
         }
         let lf = &mut scratch[..];
-        let rect = &lf_rects[c];
-        let x0 = sbx[c];
-        let y0 = sby[c];
-        match (xs, ys) {
-            (1, 1) => lf[0] = rect.row(y0)[x0],
-            (1, _) => copy_lf_rows::<1>(lf, rect, x0, y0, ys),
-            (2, _) => copy_lf_rows::<2>(lf, rect, x0, y0, ys),
-            (4, _) => copy_lf_rows::<4>(lf, rect, x0, y0, ys),
-            (8, _) => copy_lf_rows::<8>(lf, rect, x0, y0, ys),
-            (16, _) => copy_lf_rows::<16>(lf, rect, x0, y0, ys),
-            (32, _) => copy_lf_rows::<32>(lf, rect, x0, y0, ys),
-            _ => unreachable!(),
-        }
+        copy_lf_block(xs, ys, lf, &lf_rects[c], sbx[c], sby[c]);
         let tb = &mut transform_buffer[c][..];
-        d.call(
-            #[inline(always)]
-            |d| transform_to_pixels_impl(d, transform_type, lf, tb, idct_large_scratch),
-        );
         let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
-        let h = downsampled_rect.size.1;
-        let src = &transform_buffer[c];
-        match downsampled_rect.size.0 {
-            8 => copy_block_rows::<8>(src, &mut output_rect, h),
-            16 => copy_block_rows::<16>(src, &mut output_rect, h),
-            32 => copy_block_rows::<32>(src, &mut output_rect, h),
-            64 => copy_block_rows::<64>(src, &mut output_rect, h),
-            128 => copy_block_rows::<128>(src, &mut output_rect, h),
-            256 => copy_block_rows::<256>(src, &mut output_rect, h),
-            _ => unreachable!(),
-        }
+        transform_to_pixels_impl(
+            d,
+            transform_type,
+            lf,
+            tb,
+            &mut output_rect,
+            idct_large_scratch,
+        );
     }
     Ok(())
 }
@@ -822,14 +927,17 @@ pub fn decode_vardct_group(
         !hf_global.hf_coefficients.is_empty() && pass_info.len() < hf_global.passes.len();
     let mut locked_coeffs = if is_multi_pass {
         let mut guard = hf_global.hf_coefficients[group].try_lock().unwrap();
-        if guard.is_empty() {
+        if guard.coeffs.is_empty() {
             let num_cache_lines = if use_i16 {
                 num_cache_lines_for::<i16>(GROUP_DIM * GROUP_DIM * 3)
             } else {
                 num_cache_lines_for::<i32>(GROUP_DIM * GROUP_DIM * 3)
             };
-            guard.try_reserve_exact(num_cache_lines)?;
-            guard.resize(num_cache_lines, CacheLine::default());
+            guard.coeffs.try_reserve_exact(num_cache_lines)?;
+            guard.coeffs.resize(num_cache_lines, CacheLine::default());
+            let num_group_blocks = block_group_rect.size.0 * block_group_rect.size.1;
+            guard.nonzeros_mask.try_reserve_exact(num_group_blocks)?;
+            guard.nonzeros_mask.resize(num_group_blocks, 0);
         }
         Some(guard)
     } else {
@@ -917,9 +1025,26 @@ pub fn decode_vardct_group(
                 (sbx[2] << hshift[2]) == bx && (sby[2] << vshift[2]) == by,
             ];
 
+            let block_idx = by * block_group_rect.size.0 + bx;
+            let mut block_nonzeros = match &locked_coeffs {
+                Some(locked) => {
+                    let mask = locked.nonzeros_mask[block_idx];
+                    [
+                        (mask & 1) as usize,
+                        ((mask >> 1) & 1) as usize,
+                        ((mask >> 2) & 1) as usize,
+                    ]
+                }
+                None => [0; 3],
+            };
+
             let (mut coeffs, offset) = match &mut locked_coeffs {
                 Some(locked) => (
-                    CoeffsMut::from_cachelines(&mut locked[..], use_i16, GROUP_DIM * GROUP_DIM),
+                    CoeffsMut::from_cachelines(
+                        &mut locked.coeffs[..],
+                        use_i16,
+                        GROUP_DIM * GROUP_DIM,
+                    ),
                     coeffs_offset,
                 ),
                 None => (
@@ -927,8 +1052,6 @@ pub fn decode_vardct_group(
                     0,
                 ),
             };
-
-            let mut block_nonzeros = if is_multi_pass { [1; 3] } else { [0; 3] };
 
             for PassInfo {
                 histogram_index,
@@ -1028,6 +1151,11 @@ pub fn decode_vardct_group(
                     dequant_matrices,
                     block_nonzeros,
                 )?;
+            }
+            if let Some(locked) = &mut locked_coeffs {
+                locked.nonzeros_mask[block_idx] = u8::from(block_nonzeros[0] > 0)
+                    | (u8::from(block_nonzeros[1] > 0) << 1)
+                    | (u8::from(block_nonzeros[2] > 0) << 2);
             }
             if is_multi_pass {
                 coeffs_offset += num_coeffs;

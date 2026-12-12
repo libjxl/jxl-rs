@@ -316,9 +316,54 @@ macro_rules! test_idct2d_eq_slow {
     };
 }
 
+macro_rules! test_idct2d_to_out_eq_slow {
+    ($test_name:ident, $rows:expr, $cols:expr, $fast_idct:expr, $tol:expr) => {
+        fn $test_name<D: SimdDescriptor>(d: D) {
+            use plane_buffer::{Image, ImageRectMut, Rect};
+            const N: usize = $rows;
+            const M: usize = $cols;
+
+            let slow_input = random_matrix(N, M);
+            let slow_output = slow_idct2d(&slow_input);
+            let mut fast_input: Vec<_> = slow_input
+                .iter()
+                .flat_map(|x| x.iter())
+                .map(|x| *x as f32)
+                .collect();
+
+            let sentinel = -12345.5f32;
+            let mut img = Image::<f32>::new_with_value((M + 7, N + 5), sentinel).unwrap();
+            let rect = Rect {
+                origin: (3, 2),
+                size: (M, N),
+            };
+            let fast_idct: fn(D, &mut [f32], &mut ImageRectMut<f32>) = $fast_idct;
+            fast_idct(d, &mut fast_input, &mut img.get_rect_mut(rect));
+
+            for r in 0..N + 5 {
+                let row = img.row(r);
+                for c in 0..M + 7 {
+                    if (2..2 + N).contains(&r) && (3..3 + M).contains(&c) {
+                        check_close(row[c] as f64, slow_output[r - 2][c - 3], $tol);
+                    } else {
+                        assert_eq!(row[c], sentinel);
+                    }
+                }
+            }
+        }
+        test_all_instruction_sets!($test_name);
+    };
+}
+
 macro_rules! test_idct2d_large {
     ($n:ident, $r:expr, $c:expr, $f:ident, $t:expr) => {
-        test_idct2d_eq_slow!($n, $r, $c, |d, x| $f(d, x, &mut Default::default()), $t);
+        test_idct2d_to_out_eq_slow!(
+            $n,
+            $r,
+            $c,
+            |d, x, o| $f(d, x, o, &mut Default::default()),
+            $t
+        );
     };
 }
 
@@ -326,18 +371,18 @@ test_idct2d_eq_slow!(test_idct2d_2_2_eq_slow, 2, 2, idct2d_2_2, 1e-6);
 test_idct2d_eq_slow!(test_idct2d_4_4_eq_slow, 4, 4, idct2d_4_4, 1e-6);
 test_idct2d_eq_slow!(test_idct2d_4_8_eq_slow, 4, 8, idct2d_4_8, 1e-6);
 test_idct2d_eq_slow!(test_idct2d_8_4_eq_slow, 8, 4, idct2d_8_4, 1e-6);
-test_idct2d_eq_slow!(test_idct2d_8_8_eq_slow, 8, 8, idct2d_8_8, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_16_8_eq_slow, 16, 8, idct2d_16_8, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_8_16_eq_slow, 8, 16, idct2d_8_16, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_16_16_eq_slow, 16, 16, idct2d_16_16, 1e-5);
-test_idct2d_eq_slow!(test_idct2d_32_8_eq_slow, 32, 8, idct2d_32_8, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_8_32_eq_slow, 8, 32, idct2d_8_32, 5e-6);
-test_idct2d_eq_slow!(test_idct2d_32_16_eq_slow, 32, 16, idct2d_32_16, 1e-5);
-test_idct2d_eq_slow!(test_idct2d_16_32_eq_slow, 16, 32, idct2d_16_32, 1e-5);
-test_idct2d_eq_slow!(test_idct2d_32_32_eq_slow, 32, 32, idct2d_32_32, 5e-5);
-test_idct2d_eq_slow!(test_idct2d_64_32_eq_slow, 64, 32, idct2d_64_32, 1e-4);
-test_idct2d_eq_slow!(test_idct2d_32_64_eq_slow, 32, 64, idct2d_32_64, 1e-4);
-test_idct2d_eq_slow!(test_idct2d_64_64_eq_slow, 64, 64, idct2d_64_64, 1e-4);
+test_idct2d_to_out_eq_slow!(test_idct2d_8_8_eq_slow, 8, 8, idct2d_8_8, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_16_8_eq_slow, 16, 8, idct2d_16_8, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_8_16_eq_slow, 8, 16, idct2d_8_16, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_16_16_eq_slow, 16, 16, idct2d_16_16, 1e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_32_8_eq_slow, 32, 8, idct2d_32_8, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_8_32_eq_slow, 8, 32, idct2d_8_32, 5e-6);
+test_idct2d_to_out_eq_slow!(test_idct2d_32_16_eq_slow, 32, 16, idct2d_32_16, 1e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_16_32_eq_slow, 16, 32, idct2d_16_32, 1e-5);
+test_idct2d_to_out_eq_slow!(test_idct2d_32_32_eq_slow, 32, 32, idct2d_32_32, 5e-5);
+test_idct2d_large!(test_idct2d_64_32_eq_slow, 64, 32, idct2d_64_32, 1e-4);
+test_idct2d_large!(test_idct2d_32_64_eq_slow, 32, 64, idct2d_32_64, 1e-4);
+test_idct2d_large!(test_idct2d_64_64_eq_slow, 64, 64, idct2d_64_64, 1e-4);
 test_idct2d_large!(test_idct2d_128_64_eq_slow, 128, 64, idct2d_128_64, 5e-4);
 test_idct2d_large!(test_idct2d_64_128_eq_slow, 64, 128, idct2d_64_128, 5e-4);
 test_idct2d_large!(test_idct2d_128_128_eq_slow, 128, 128, idct2d_128_128, 5e-4);
@@ -497,3 +542,137 @@ test_reinterpreting_dct_eq_slow!(
     32,
     5e-6
 );
+
+fn test_lf_only_to_out_all_shapes<D: SimdDescriptor>(d: D) {
+    use plane_buffer::{Image, Rect};
+
+    use crate::transform::transform_to_pixels_impl;
+    use crate::transform_map::HfTransformType;
+
+    let shapes = [
+        (HfTransformType::DCT, 1usize, 1usize, 1e-5),
+        (HfTransformType::DCT8X16, 2, 1, 1e-5),
+        (HfTransformType::DCT16X8, 1, 2, 1e-5),
+        (HfTransformType::DCT16X16, 2, 2, 1e-5),
+        (HfTransformType::DCT8X32, 4, 1, 1e-5),
+        (HfTransformType::DCT32X8, 1, 4, 1e-5),
+        (HfTransformType::DCT16X32, 4, 2, 2e-5),
+        (HfTransformType::DCT32X16, 2, 4, 2e-5),
+        (HfTransformType::DCT32X32, 4, 4, 5e-5),
+        (HfTransformType::DCT32X64, 8, 4, 1e-4),
+        (HfTransformType::DCT64X32, 4, 8, 1e-4),
+        (HfTransformType::DCT64X64, 8, 8, 1e-4),
+    ];
+
+    let mut rng = ChaCha12Rng::seed_from_u64(0x1f0a_5512);
+    let mut scratch = IdctLargeScratch::default();
+    let mut tmp = vec![0.0f32; 8 * 64];
+    let sentinel = -8888.25f32;
+
+    let check_subrect = |fast: &Image<f32>, ref_img: &Image<f32>, rect: Rect, tol: f64| {
+        let (_, fh) = fast.size();
+        for r in 0..fh {
+            for (c, &val) in fast.row(r).iter().enumerate() {
+                if (rect.origin.1..rect.origin.1 + rect.size.1).contains(&r)
+                    && (rect.origin.0..rect.origin.0 + rect.size.0).contains(&c)
+                {
+                    check_close(
+                        val as f64,
+                        ref_img.row(r - rect.origin.1)[c - rect.origin.0] as f64,
+                        tol,
+                    );
+                } else {
+                    assert_eq!(val, sentinel);
+                }
+            }
+        }
+    };
+
+    for (tt, xs, ys, tol) in shapes {
+        let w = 8 * xs;
+        let h = 8 * ys;
+        let n = w * h;
+        let out_rect = Rect {
+            origin: (3, 2),
+            size: (w, h),
+        };
+        let y_rect = Rect {
+            origin: (5, 1),
+            size: (w, h),
+        };
+
+        let lf_c: Vec<f32> = (0..xs * ys).map(|_| rng.random_range(-5.0..5.0)).collect();
+        let lf_y: Vec<f32> = (0..xs * ys).map(|_| rng.random_range(-5.0..5.0)).collect();
+        let ac_y: Vec<f32> = (0..n).map(|_| rng.random_range(-1.0..1.0)).collect();
+        let cc_mul = 0.375f32;
+
+        // 1. Pure LF-only (no CfL)
+        let mut ref_lf = lf_c.clone();
+        let mut ref_tb = vec![0.0f32; n];
+        let mut ref_out = Image::<f32>::new((w, h)).unwrap();
+        transform_to_pixels_impl(
+            d,
+            tt,
+            &mut ref_lf,
+            &mut ref_tb,
+            &mut ref_out.as_rect_mut(),
+            &mut scratch,
+        );
+
+        let mut fast_out = Image::<f32>::new_with_value((w + 7, h + 5), sentinel).unwrap();
+        lf_only_to_out(
+            d,
+            xs,
+            ys,
+            &lf_c,
+            &mut tmp,
+            &mut fast_out.get_rect_mut(out_rect),
+            None,
+        );
+        check_subrect(&fast_out, &ref_out, out_rect, tol);
+
+        // 2. CfL-only (ac_c == cc_mul * ac_y, lf == lf_c)
+        let mut y_lf_buf = lf_y.clone();
+        let mut y_tb = ac_y.clone();
+        let mut y_img = Image::<f32>::new((w + 9, h + 3)).unwrap();
+        transform_to_pixels_impl(
+            d,
+            tt,
+            &mut y_lf_buf,
+            &mut y_tb,
+            &mut y_img.get_rect_mut(y_rect),
+            &mut scratch,
+        );
+
+        let mut cfl_ref_lf = lf_c.clone();
+        let mut cfl_ref_tb: Vec<f32> = ac_y.iter().map(|&v| v * cc_mul).collect();
+        let mut cfl_ref_out = Image::<f32>::new((w, h)).unwrap();
+        transform_to_pixels_impl(
+            d,
+            tt,
+            &mut cfl_ref_lf,
+            &mut cfl_ref_tb,
+            &mut cfl_ref_out.as_rect_mut(),
+            &mut scratch,
+        );
+
+        let lf_diff: Vec<f32> = lf_c
+            .iter()
+            .zip(lf_y.iter())
+            .map(|(&c, &y)| c - cc_mul * y)
+            .collect();
+        let mut cfl_fast_out = Image::<f32>::new_with_value((w + 7, h + 5), sentinel).unwrap();
+        let y_view = y_img.get_rect(y_rect);
+        lf_only_to_out(
+            d,
+            xs,
+            ys,
+            &lf_diff,
+            &mut tmp,
+            &mut cfl_fast_out.get_rect_mut(out_rect),
+            Some((cc_mul, &y_view)),
+        );
+        check_subrect(&cfl_fast_out, &cfl_ref_out, out_rect, tol * 2.0);
+    }
+}
+test_all_instruction_sets!(test_lf_only_to_out_all_shapes);

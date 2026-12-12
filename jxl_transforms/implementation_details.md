@@ -36,8 +36,25 @@ Thus, as a first step we "downgrade" to the largest vector size that divides
 both sizes of the transform.
 
 ## DCT/IDCT Implementation
-Both the DCT and the IDCT use the same recursive algorithm used in libjxl to
-compute a vector worth of DCTs/IDCTs.
+The forward (reinterpreting) DCT uses the Perera-Liu recursive radix-2 algorithm
+from libjxl to compute a vector worth of DCTs.
+
+For the IDCT:
+- `N = 2, 4` use the Perera-Liu radix-2 base cases.
+- `N = 8, 16, 32` use a Split-Radix DCT-III decomposition (`N -> N/2 + 2 * N/4`,
+  computing the odd half as a DCT-IV via two `N/4` IDCTs and tangent-scaled
+  rotations), with `N >= 16` loading the even half and odd quarters in phases to
+  reduce register pressure.
+- Large IDCTs (`N = 64, 128, 256` in `src/idct_large.rs`) use a single-pass
+  Radix-4 hybrid (`N -> 4 * N/4`: Perera-Liu on the even half fused with
+  Split-Radix DCT-IV on the odd half), reducing both FMA count and scratch
+  memory passes while calling `idct_16_array` / `idct_32_array` at the leaves.
+- 2D IDCTs (`>= 8x8`) write the final column-IDCT pass straight into the
+  destination `plane_buffer::ImageRectMut<f32>`, avoiding a separate block-copy
+  pass.
+- Zero-AC channels up to `64x64` (including Chroma-from-Luma-only channels)
+  bypass the full 2D IDCT via separable 1D LF upsampling with mirror symmetry
+  in `src/lf_upsample.rs` (`lf_only_to_out`).
 
 ## 2d transforms
 The code is written to minimize transposition cost while still ensuring we load

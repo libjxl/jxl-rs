@@ -29,7 +29,9 @@ SIZES = [
 
 print(HEADER)
 
-print("use jxl_simd::{SimdDescriptor, F32SimdVec};")
+print("use jxl_simd::{F32SimdVec, SimdDescriptor};")
+print("use plane_buffer::{ImageRectMut, Rect};")
+print()
 print("use crate::*;")
 
 
@@ -37,7 +39,7 @@ def maybe_wrap(n, call):
     print("%s;" % call)
 
 
-def impl_r_less_c(ROWS, COLS):
+def impl_r_less_c(ROWS, COLS, to_out=False):
     print("let data = D::F32Vec::make_array_slice_mut(data);")
     print("let column_chunks = %d / D::F32Vec::LEN;" % COLS)
     print("let row_chunks = %d / D::F32Vec::LEN;" % ROWS)
@@ -57,11 +59,18 @@ def impl_r_less_c(ROWS, COLS):
         "D::F32Vec::transpose_square(d, &mut data[j * %d + i..], column_chunks);" % COLS
     )
     print("}")
-    maybe_wrap(ROWS, "do_idct_%d(d, &mut data[i..], column_chunks)" % ROWS)
+    if to_out:
+        maybe_wrap(
+            ROWS,
+            "do_idct_%d_to_out(d, &data[i..], column_chunks, &mut out, i * D::F32Vec::LEN)"
+            % ROWS,
+        )
+    else:
+        maybe_wrap(ROWS, "do_idct_%d(d, &mut data[i..], column_chunks)" % ROWS)
     print("}")
 
 
-def impl_square(N):
+def impl_square(N, to_out=False):
     print("let data = D::F32Vec::make_array_slice_mut(data);")
     print("let chunks = %d / D::F32Vec::LEN;" % N)
     # Step 1: do column-DCTs on the first K columns.
@@ -79,12 +88,18 @@ def impl_square(N):
     print("data.swap(i * %d + j + k * chunks, j * %d + i + k * chunks);" % (N, N))
     print("}")
     print("}")
-    maybe_wrap(N, "do_idct_%d(d, &mut data[i..], chunks)" % N)
+    if to_out:
+        maybe_wrap(
+            N,
+            "do_idct_%d_to_out(d, &data[i..], chunks, &mut out, i * D::F32Vec::LEN)" % N,
+        )
+    else:
+        maybe_wrap(N, "do_idct_%d(d, &mut data[i..], chunks)" % N)
     print("}")
 
 
-def impl_r_greater_c(ROWS, COLS):
-    ratio = ROWS / COLS
+def impl_r_greater_c(ROWS, COLS, to_out=False):
+    ratio = ROWS // COLS
     print("let data = D::F32Vec::make_array_slice_mut(data);")
     print("let column_chunks = %d / D::F32Vec::LEN;" % COLS)
     print("let row_chunks = %d / D::F32Vec::LEN;" % ROWS)
@@ -116,50 +131,84 @@ def impl_r_greater_c(ROWS, COLS):
     print("}")
     print("}")
     if ratio == 2:
-        maybe_wrap(ROWS, "do_idct_%d_trh(d, &mut data[i..])" % ROWS)
+        if to_out:
+            maybe_wrap(
+                ROWS,
+                "do_idct_%d_trh_to_out(d, &data[i..], &mut out, i * D::F32Vec::LEN)" % ROWS,
+            )
+        else:
+            maybe_wrap(ROWS, "do_idct_%d_trh(d, &mut data[i..])" % ROWS)
     else:
-        maybe_wrap(ROWS, "do_idct_%d_trq(d, &mut data[i..])" % ROWS)
+        if to_out:
+            maybe_wrap(
+                ROWS,
+                "do_idct_%d_trq_to_out(d, &data[i..], &mut out, i * D::F32Vec::LEN)" % ROWS,
+            )
+        else:
+            maybe_wrap(ROWS, "do_idct_%d_trq(d, &mut data[i..])" % ROWS)
     print("}")
+
+
+def is_direct_out(ROWS, COLS):
+    return ROWS >= 8 and COLS >= 8
 
 
 for ROWS, COLS in SIZES:
     print()
     SZ = ROWS * COLS
+    to_out = is_direct_out(ROWS, COLS)
     print("#[inline(always)]")
-    print(
-        "fn idct2d_%d_%d_impl<D: SimdDescriptor>(d: D, data: &mut[f32]) {"
-        % (ROWS, COLS)
-    )
+    if to_out:
+        print(
+            "fn idct2d_%d_%d_impl<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {"
+            % (ROWS, COLS)
+        )
+    else:
+        print(
+            "fn idct2d_%d_%d_impl<D: SimdDescriptor>(d: D, data: &mut [f32]) {"
+            % (ROWS, COLS)
+        )
     print('assert_eq!(data.len(), %d, "Data length mismatch");' % SZ)
+    if to_out:
+        print(
+            "let mut out = out.rect(Rect { origin: (0, 0), size: (%d, %d) });"
+            % (COLS, ROWS)
+        )
     print("const { assert!(%dusize.is_multiple_of(D::F32Vec::LEN)) };" % ROWS)
     print("const { assert!(%dusize.is_multiple_of(D::F32Vec::LEN)) };" % COLS)
     if ROWS < COLS:
-        impl_r_less_c(ROWS, COLS)
+        impl_r_less_c(ROWS, COLS, to_out)
     elif ROWS == COLS:
-        impl_square(ROWS)
+        impl_square(ROWS, to_out)
     else:
-        impl_r_greater_c(ROWS, COLS)
+        impl_r_greater_c(ROWS, COLS, to_out)
     print("}")
 
 # Wrappers to reduce SIMD size.
 for ROWS, COLS in SIZES:
     print()
+    to_out = is_direct_out(ROWS, COLS)
     print("#[inline(always)]")
     print("#[allow(unused_variables)]")
-    print(
-        "pub fn idct2d_%d_%d<D: SimdDescriptor>(d: D, data: &mut[f32]) {" % (ROWS, COLS)
-    )
+    if to_out:
+        print(
+            "pub fn idct2d_%d_%d<D: SimdDescriptor>(d: D, data: &mut [f32], out: &mut ImageRectMut<f32>) {"
+            % (ROWS, COLS)
+        )
+    else:
+        print(
+            "pub fn idct2d_%d_%d<D: SimdDescriptor>(d: D, data: &mut [f32]) {"
+            % (ROWS, COLS)
+        )
     if ROWS < 4 or COLS < 4:
-        descriptor = "jxl_simd::ScalarDescriptor"
-        print("let d = %s::new().unwrap();" % descriptor)
+        print("let d = jxl_simd::ScalarDescriptor::new().unwrap();")
     elif ROWS < 8 or COLS < 8:
-        descriptor = "D::Descriptor128"
         print("let d = d.maybe_downgrade_128bit();")
     elif ROWS < 16 or COLS < 16:
-        descriptor = "D::Descriptor256"
         print("let d = d.maybe_downgrade_256bit();")
-    else:
-        descriptor = "D"
 
-    print("idct2d_%d_%d_impl(d, data)" % (ROWS, COLS))
+    if to_out:
+        print("idct2d_%d_%d_impl(d, data, out)" % (ROWS, COLS))
+    else:
+        print("idct2d_%d_%d_impl(d, data)" % (ROWS, COLS))
     print("}")
