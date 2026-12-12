@@ -5,7 +5,7 @@
 
 use jxl::api::{Event, JxlDecoder, JxlDecoderOptions, JxlParallelRunner, JxlParallelRunnerFun};
 use jxl::image::{Image, JxlOutputBuffer, Rect};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_xorshift::XorShiftRng;
 
 pub struct SimpleParallelRunner {

@@ -6,7 +6,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
 use jxl_simd::{test_all_instruction_sets, ScalarDescriptor, SimdDescriptor};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 use test_log::test;
 
