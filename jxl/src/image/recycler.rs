@@ -96,7 +96,7 @@ impl BufferRecycler {
                 }
                 Ok(img)
             })
-            .unwrap_or_else(|| OwnedRawImage::new(byte_size))
+            .unwrap_or_else(|| OwnedRawImage::new(byte_size).map_err(Into::into))
     }
 
     #[allow(dead_code)]

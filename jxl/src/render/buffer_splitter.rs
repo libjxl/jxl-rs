@@ -3,95 +3,49 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::collections::BTreeSet;
-use std::ops::Deref;
-
-use crate::api::JxlOutputBuffer;
+use crate::api::{JxlOutputBuffer, JxlOutputTransform};
 use crate::headers::Orientation;
-use crate::image::{Image, ImageDataType, Rect, align_origin};
+use crate::image::{RawRectRef, RawRectSplitter, Rect, align_origin};
 use crate::util::sync::Mutex;
 use crate::util::{ChannelVec, ShiftRightCeil};
 
 pub struct OutputChannelSplitter<'a> {
-    // Safety invariant: all the currently-borrowed rects of are stored in
-    // `borrowed_rects`.
-    buffer: JxlOutputBuffer<'a>,
-    borrowed_rects: Mutex<BTreeSet<Rect>>,
-}
-
-impl<'a> Drop for OutputChannelSplitter<'a> {
-    fn drop(&mut self) {
-        assert!(
-            self.borrowed_rects
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
-        )
-    }
+    splitter: RawRectSplitter<'a>,
+    transform: Option<&'a JxlOutputTransform<'a>>,
 }
 
 impl<'a> OutputChannelSplitter<'a> {
     pub fn new(buffer: JxlOutputBuffer<'a>) -> Self {
+        let (raw, transform) = buffer.into_parts();
         Self {
-            buffer,
-            borrowed_rects: Mutex::new(BTreeSet::new()),
+            splitter: RawRectSplitter::new(raw),
+            transform,
         }
     }
 
-    pub fn from_image<T: ImageDataType>(image: &'a mut Image<T>) -> Self {
-        let size = image.size();
-        let raw = image
-            .get_rect_mut(Rect {
-                origin: (0, 0),
-                size,
-            })
-            .into_raw();
-        Self::new(JxlOutputBuffer::from_image_rect_mut(raw))
-    }
-
-    pub fn borrow_typed_rect<T: ImageDataType>(&self, rect: Rect) -> OutputChannelRef<'a, '_> {
-        self.borrow_rect(rect.to_byte_rect(T::DATA_TYPE_ID))
-    }
-
-    #[allow(unsafe_code)]
     pub fn borrow_rect(&self, rect: Rect) -> OutputChannelRef<'a, '_> {
-        assert!(rect.size.0 != 0 && rect.size.1 != 0);
-        let mut rects = self
-            .borrowed_rects
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for r in rects.iter() {
-            assert!(!r.intersects(&rect));
-        }
-        // SAFETY: `rect` is non-empty and we just checked that `self.borrowed_rects`
-        // does not contain any rects that intersect with the new rect. Since by safety
-        // invariant all the currently-borrowed rects are in `self.borrowed_rects`, the
-        // new rect does not intersect the old ones.
-        let buf = unsafe { self.buffer.rect(rect) };
-        assert!(rects.insert(rect));
-
         OutputChannelRef {
-            s: self,
-            r: rect,
-            buf: Some(buf),
+            buf: self.splitter.borrow_rect(rect),
+            transform: self.transform,
         }
     }
 }
 
 pub struct OutputChannelRef<'a, 'b> {
-    s: &'b OutputChannelSplitter<'a>,
-    buf: Option<JxlOutputBuffer<'b>>,
-    // Safety invariant: `r` is the rect that was used to obtain `buf` from `s`.
-    r: Rect,
+    buf: RawRectRef<'a, 'b>,
+    transform: Option<&'a JxlOutputTransform<'a>>,
 }
 
-impl<'a, 'b> OutputChannelRef<'a, 'b> {
+impl OutputChannelRef<'_, '_> {
+    #[inline(always)]
     pub(crate) fn row_mut(&mut self, row: usize) -> &mut [u8] {
-        self.buf.as_mut().unwrap().row_mut(row)
+        self.buf.row_mut(row)
     }
 
-    pub(crate) fn typed_row_mut<T: ImageDataType>(&mut self, row: usize) -> &mut [T] {
-        self.buf.as_mut().unwrap().typed_row_mut(row)
+    #[cfg(test)]
+    #[inline(always)]
+    pub(crate) fn byte_size(&self) -> (usize, usize) {
+        self.buf.byte_size()
     }
 
     #[inline(always)]
@@ -105,37 +59,15 @@ impl<'a, 'b> OutputChannelRef<'a, 'b> {
         let num_pixels = src[0].len();
         debug_assert!(num_pixels > 0);
         debug_assert!(src.iter().all(|s| s.len() == num_pixels));
-        let buf = self.buf.as_mut().unwrap();
-        let transform = buf
-            .transform()
+        let transform = self
+            .transform
             .expect("JxlDataFormat::Custom requires JxlOutputBuffer::with_transform");
-        let x = self.r.origin.0 / bytes_per_pixel + col_pixel;
-        let y = self.r.origin.1 + row;
-        let dst = &mut buf.row_mut(row)
+        let origin = self.buf.rect().origin;
+        let x = origin.0 / bytes_per_pixel + col_pixel;
+        let y = origin.1 + row;
+        let dst = &mut self.buf.row_mut(row)
             [col_pixel * bytes_per_pixel..(col_pixel + num_pixels) * bytes_per_pixel];
         transform(x, y, src, dst);
-    }
-}
-
-impl<'a, 'b> Deref for OutputChannelRef<'a, 'b> {
-    type Target = JxlOutputBuffer<'b>;
-    fn deref(&self) -> &Self::Target {
-        self.buf.as_ref().unwrap()
-    }
-}
-
-impl<'a, 'b> Drop for OutputChannelRef<'a, 'b> {
-    fn drop(&mut self) {
-        self.buf = None;
-        let mut b = self
-            .s
-            .borrowed_rects
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // Safety note: we just dropped the local buffer, and the
-        // safety invariant of `self` says that this is the correct rect
-        // to remove.
-        assert!(b.remove(&self.r));
     }
 }
 
@@ -275,7 +207,7 @@ impl<'a> BufferSplitter<'a> {
                 x.as_ref().map(|x| {
                     x.borrow_rect(Rect {
                         origin: (0, 0),
-                        size: x.buffer.byte_size(),
+                        size: x.splitter.byte_size(),
                     })
                 })
             })

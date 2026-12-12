@@ -437,32 +437,12 @@ fn test_skip_frame_then_decode_next() {
     ));
 }
 
-fn check_output_format_matches_f32<T: ImageDataType>() {
-    use crate::api::Endianness;
-    use crate::image::DataTypeTag;
-
-    let (data_format, scale, clamp, tolerance) = match T::DATA_TYPE_ID {
-        DataTypeTag::U8 => (JxlDataFormat::U8 { bit_depth: 8 }, 1.0 / 255.0, true, 0.004),
-        DataTypeTag::U16 => (
-            JxlDataFormat::U16 {
-                endianness: Endianness::native(),
-                bit_depth: 16,
-            },
-            1.0 / 65535.0,
-            true,
-            0.0001,
-        ),
-        DataTypeTag::F16 => (
-            JxlDataFormat::F16 {
-                endianness: Endianness::native(),
-            },
-            1.0,
-            false,
-            0.002,
-        ),
-        _ => unreachable!(),
-    };
-
+fn check_output_format_matches_f32<T: ImageDataType>(
+    data_format: JxlDataFormat,
+    clamp: bool,
+    tolerance: f32,
+    to_f32: impl Fn(T) -> f32,
+) {
     let file = std::fs::read("resources/test/conformance_test_images/bicycles.jxl").unwrap();
 
     for color_type in [JxlColorType::Rgb, JxlColorType::Bgra] {
@@ -509,7 +489,7 @@ fn check_output_format_matches_f32<T: ImageDataType>() {
                     } else {
                         f32_row[x]
                     };
-                    let val = (row[x].to_f64() * scale) as f32;
+                    let val = to_f32(row[x]);
                     let error = (f32_val - val).abs();
                     assert!(
                         error < tolerance,
@@ -526,19 +506,38 @@ fn check_output_format_matches_f32<T: ImageDataType>() {
 /// Test that u8 output matches f32 output within quantization tolerance.
 #[test]
 fn test_output_format_u8_matches_f32() {
-    check_output_format_matches_f32::<u8>();
+    check_output_format_matches_f32::<u8>(JxlDataFormat::U8 { bit_depth: 8 }, true, 0.004, |v| {
+        v as f32 / 255.0
+    });
 }
 
 /// Test that u16 output matches f32 output within quantization tolerance.
 #[test]
 fn test_output_format_u16_matches_f32() {
-    check_output_format_matches_f32::<u16>();
+    use crate::api::Endianness;
+    check_output_format_matches_f32::<u16>(
+        JxlDataFormat::U16 {
+            endianness: Endianness::native(),
+            bit_depth: 16,
+        },
+        true,
+        0.0001,
+        |v| v as f32 / 65535.0,
+    );
 }
 
 /// Test that f16 output matches f32 output within f16 precision tolerance.
 #[test]
 fn test_output_format_f16_matches_f32() {
-    check_output_format_matches_f32::<crate::util::f16>();
+    use crate::api::Endianness;
+    check_output_format_matches_f32::<u16>(
+        JxlDataFormat::F16 {
+            endianness: Endianness::native(),
+        },
+        false,
+        0.002,
+        |v| crate::util::f16::from_bits(v).to_f32(),
+    );
 }
 
 /// CMYK interleaved output matches the RGB color channels for C, M and Y, and

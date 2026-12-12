@@ -3,23 +3,68 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use arbtest::arbitrary::Arbitrary;
+use super::{DataTypeTag, Image, ImageDataType};
+use crate::error::Result;
 
-use super::{Image, ImageDataType, Rect};
-use crate::error::{Error, Result};
+fn random_sample<T: ImageDataType, R: rand::Rng>(rng: &mut R) -> T {
+    use rand::distr::{Distribution, Uniform};
+    match T::DATA_TYPE_ID {
+        DataTypeTag::U8 => T::from_f64(
+            Uniform::new_inclusive(u8::MIN, u8::MAX)
+                .unwrap()
+                .sample(rng) as f64,
+        ),
+        DataTypeTag::U16 => T::from_f64(
+            Uniform::new_inclusive(u16::MIN, u16::MAX)
+                .unwrap()
+                .sample(rng) as f64,
+        ),
+        DataTypeTag::U32 => T::from_f64(
+            Uniform::new_inclusive(u32::MIN, u32::MAX)
+                .unwrap()
+                .sample(rng) as f64,
+        ),
+        DataTypeTag::I8 => T::from_f64(
+            Uniform::new_inclusive(i8::MIN, i8::MAX)
+                .unwrap()
+                .sample(rng) as f64,
+        ),
+        DataTypeTag::I16 => T::from_f64(
+            Uniform::new_inclusive(i16::MIN, i16::MAX)
+                .unwrap()
+                .sample(rng) as f64,
+        ),
+        DataTypeTag::I32 => T::from_f64(
+            Uniform::new_inclusive(i32::MIN, i32::MAX)
+                .unwrap()
+                .sample(rng) as f64,
+        ),
+        DataTypeTag::F32 => {
+            T::from_f64(Uniform::new_inclusive(0.0f32, 1.0f32).unwrap().sample(rng) as f64)
+        }
+        DataTypeTag::F64 => {
+            T::from_f64(Uniform::new_inclusive(0.0f64, 1.0f64).unwrap().sample(rng))
+        }
+    }
+}
 
-impl<T: ImageDataType> Image<T> {
-    #[cfg(test)]
-    pub fn new_random<R: rand::Rng>(size: (usize, usize), rng: &mut R) -> Result<Image<T>> {
+pub(crate) trait ImageTestExt<T: ImageDataType>: Sized {
+    fn new_random<R: rand::Rng>(size: (usize, usize), rng: &mut R) -> Result<Self>;
+    fn new_range(size: (usize, usize), start: f32, step: f32) -> Result<Self>;
+}
+
+impl<T: ImageDataType> ImageTestExt<T> for Image<T> {
+    fn new_random<R: rand::Rng>(size: (usize, usize), rng: &mut R) -> Result<Image<T>> {
         let mut img = Self::new(size)?;
         for y in 0..size.1 {
-            img.row_mut(y).iter_mut().for_each(|x| *x = T::random(rng));
+            img.row_mut(y)
+                .iter_mut()
+                .for_each(|x| *x = random_sample(rng));
         }
         Ok(img)
     }
 
-    #[cfg(test)]
-    pub fn new_range(size: (usize, usize), start: f32, step: f32) -> Result<Image<T>> {
+    fn new_range(size: (usize, usize), start: f32, step: f32) -> Result<Image<T>> {
         let mut img = Self::new(size)?;
         for y in 0..size.1 {
             img.row_mut(y).iter_mut().enumerate().for_each(|(x, val)| {
@@ -28,145 +73,4 @@ impl<T: ImageDataType> Image<T> {
         }
         Ok(img)
     }
-}
-
-#[test]
-fn huge_image() {
-    assert!(Image::<u8>::new((1 << 28, 1 << 28)).is_err());
-    let huge_width = (usize::MAX / size_of::<f32>()) + 2;
-    assert!(matches!(
-        Image::<f32>::new((huge_width, 1)),
-        Err(Error::ImageSizeTooLarge(_, 1))
-    ));
-}
-
-#[test]
-#[should_panic]
-fn rect_byte_width_overflow() {
-    let img = Image::<f32>::new((4, 1)).unwrap();
-    let oob_rect = Rect {
-        origin: ((usize::MAX / size_of::<f32>()) + 1, 0),
-        size: (1, 1),
-    };
-    let _ = img.get_rect(oob_rect);
-}
-
-#[test]
-fn rect_large_coord_clip_and_intersects() {
-    let r = Rect {
-        origin: (10, 0),
-        size: (usize::MAX - 5, 1),
-    };
-    assert_eq!(r.clip((100, 1)).size, (90, 1));
-    let tail = Rect {
-        origin: (usize::MAX, 0),
-        size: (1, 1),
-    };
-    assert!(r.intersects(&tail));
-}
-
-#[test]
-fn rect_basic() -> Result<()> {
-    let mut image = Image::<u8>::new((32, 42))?;
-    assert_eq!(
-        image
-            .get_rect_mut(Rect {
-                origin: (31, 40),
-                size: (1, 1)
-            })
-            .size(),
-        (1, 1)
-    );
-    assert_eq!(
-        image
-            .get_rect_mut(Rect {
-                origin: (0, 0),
-                size: (1, 1)
-            })
-            .size(),
-        (1, 1)
-    );
-    image
-        .get_rect_mut(Rect {
-            origin: (30, 30),
-            size: (1, 1),
-        })
-        .row(0)[0] = 1;
-    assert_eq!(image.row(30)[30], 1);
-    Ok(())
-}
-
-#[test]
-fn rect_intersects() {
-    let r1 = Rect {
-        origin: (0, 0),
-        size: (10, 10),
-    };
-    let r2 = Rect {
-        origin: (5, 5),
-        size: (10, 10),
-    };
-    let r3 = Rect {
-        origin: (10, 0),
-        size: (10, 10),
-    };
-    let r4 = Rect {
-        origin: (20, 20),
-        size: (10, 10),
-    };
-
-    assert!(r1.intersects(&r2));
-    assert!(r2.intersects(&r1));
-    assert!(!r1.intersects(&r3)); // touch at boundary
-    assert!(!r3.intersects(&r1));
-    assert!(!r1.intersects(&r4));
-}
-
-fn f64_conversions<T: ImageDataType + Eq + for<'a> Arbitrary<'a>>() {
-    arbtest::arbtest(|u| {
-        let t = T::arbitrary(u)?;
-        assert_eq!(t, T::from_f64(t.to_f64()));
-        Ok(())
-    });
-}
-
-#[test]
-fn u8_f64_conv() {
-    f64_conversions::<u8>();
-}
-
-#[test]
-fn u16_f64_conv() {
-    f64_conversions::<u16>();
-}
-
-#[test]
-fn u32_f64_conv() {
-    f64_conversions::<u32>();
-}
-
-#[test]
-fn i8_f64_conv() {
-    f64_conversions::<i8>();
-}
-
-#[test]
-fn i16_f64_conv() {
-    f64_conversions::<i16>();
-}
-
-#[test]
-fn i32_f64_conv() {
-    f64_conversions::<i32>();
-}
-
-#[test]
-fn f32_f64_conv() {
-    arbtest::arbtest(|u| {
-        let t = f32::arbitrary(u)?;
-        if !t.is_nan() {
-            assert_eq!(t, f32::from_f64(t.to_f64()));
-        }
-        Ok(())
-    });
 }

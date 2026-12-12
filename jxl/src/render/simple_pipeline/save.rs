@@ -23,7 +23,7 @@ impl SaveStage {
         let Some(buf) = buffers[self.output_buffer_index].as_mut() else {
             return Ok(());
         };
-        self.check_buffer_size(canvas.size, Some(buf))?;
+        self.check_buffer_size(canvas.size, Some(buf.byte_size()))?;
         let output_pixel = |x, y| {
             self.orientation
                 .display_pixel((x - canvas.origin.0, y - canvas.origin.1), canvas.size)
@@ -154,7 +154,7 @@ mod test {
     use super::*;
     use crate::api::JxlColorType;
     use crate::headers::Orientation;
-    use crate::image::Rect;
+    use crate::image::{ImageTestExt, Rect};
     use crate::render::buffer_splitter::OutputChannelSplitter;
     use crate::tests::assert_close;
 
