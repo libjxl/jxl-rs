@@ -54,18 +54,19 @@ where
 
 impl FileHeader {
     pub fn frame_header_nonserialized(&self) -> FrameHeaderNonserialized {
-        self.frame_header_nonserialized_with_size(self.size.xsize(), self.size.ysize())
+        self.frame_header_nonserialized_with_size(self.size.xsize(), self.size.ysize(), false)
     }
 
     pub fn preview_frame_header_nonserialized(&self) -> Option<FrameHeaderNonserialized> {
         let preview = self.image_metadata.preview.as_ref()?;
-        Some(self.frame_header_nonserialized_with_size(preview.xsize(), preview.ysize()))
+        Some(self.frame_header_nonserialized_with_size(preview.xsize(), preview.ysize(), true))
     }
 
     fn frame_header_nonserialized_with_size(
         &self,
         img_width: u32,
         img_height: u32,
+        is_preview: bool,
     ) -> FrameHeaderNonserialized {
         let have_timecode = match self.image_metadata.animation {
             Some(ref animation) => animation.have_timecodes,
@@ -79,6 +80,7 @@ impl FileHeader {
             have_timecode,
             img_width,
             img_height,
+            is_preview,
         }
     }
 
