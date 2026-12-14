@@ -177,7 +177,7 @@ fn hlg_ootf_inner_vec<D: SimdDescriptor>(
 ) -> [D::F32Vec; 3] {
     let mixed = r.mul_add(lr, g.mul_add(lg, b * lb));
     let mult = crate::util::fast_powf_simd(d, mixed, exp);
-    let mult = D::F32Vec::splat(d, 0.1)
+    let mult = D::F32Vec::splat(d, 0.01)
         .gt(exp.abs())
         .if_then_else_f32(D::F32Vec::splat(d, 1.0), mult);
     [r * mult, g * mult, b * mult]
@@ -392,7 +392,7 @@ mod test {
     ) -> [f32; 3] {
         let system_gamma = hlg_system_gamma(intensity_display) as f64;
         let exp = (1.0 - system_gamma) / system_gamma;
-        if exp.abs() < 0.1 {
+        if exp.abs() < 0.01 {
             return rgb;
         }
         let [lr, lg, lb] = luminance_rgb.map(f64::from);
@@ -628,6 +628,19 @@ mod test {
 
             Ok(())
         });
+    }
+
+    #[test]
+    fn hlg_ootf_applied_at_600_nits() {
+        let d = jxl_simd::ScalarDescriptor::new().unwrap();
+        let intensity_target = 600.0f32;
+        let system_gamma = hlg_system_gamma(intensity_target);
+        let luminance_rgb = [0.2627f32, 0.6780, 0.0593];
+        let rgb = [0.5f32, 0.5, 0.5];
+        let simd = hlg_display_to_scene_vec(d, system_gamma, luminance_rgb, rgb);
+        let expected_gain = 0.5f32.powf((1.0 - system_gamma) / system_gamma);
+        let expected = rgb.map(|c| c * expected_gain);
+        assert_close!(all, &simd, &expected, 2e-5);
     }
 
     #[test]
