@@ -329,7 +329,11 @@ pub(super) fn decode_modular_channel(
         tree_scratch,
         ..
     } = scratch_space;
-    if size.0 * size.1 <= SMALL_CHANNEL_THRESHOLD {
+    #[cfg(feature = "allow-decoding-invalid-files")]
+    let legacy_gradient_property = br.workarounds.legacy_libjxl_gradient_property;
+    #[cfg(not(feature = "allow-decoding-invalid-files"))]
+    let legacy_gradient_property = false;
+    if size.0 * size.1 <= SMALL_CHANNEL_THRESHOLD && !legacy_gradient_property {
         let mut decoder = FullTree::new(
             tree,
             &header.wp_header,
@@ -361,6 +365,8 @@ pub(super) fn decode_modular_channel(
         header,
         storage,
         tree_scratch,
+        #[cfg(feature = "allow-decoding-invalid-files")]
+        legacy_gradient_property,
         |t| {
             decode_modular_channel_impl(
                 t,
