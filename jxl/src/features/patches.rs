@@ -670,6 +670,7 @@ impl PatchesDictionary {
             })
         }
         patches_reader.reclaim_lz77_scratch(lz77_scratch);
+        patches_reader.check_final_state(&patches_histograms, br)?;
 
         let mut patches_dict = PatchesDictionary {
             positions,
