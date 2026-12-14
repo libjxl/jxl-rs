@@ -369,6 +369,50 @@ impl<'a, R: Reader> ModularChannelDecoder for GradientOnly<'a, R> {
     }
 }
 
+#[cfg(feature = "allow-decoding-invalid-files")]
+const LEGACY_PROP_RANGE: i32 = 512 << 4;
+
+#[cfg(feature = "allow-decoding-invalid-files")]
+struct LegacyGradientOnly<'a>(&'a [TreeNode]);
+
+#[cfg(feature = "allow-decoding-invalid-files")]
+impl ModularChannelDecoder for LegacyGradientOnly<'_> {
+    #[inline(always)]
+    fn needs_toptop(&self) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn decode_one(
+        &mut self,
+        prediction_data: PredictionData,
+        _: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        let left = i64::from(prediction_data.left);
+        let top = i64::from(prediction_data.top);
+        let topleft = i64::from(prediction_data.topleft);
+        let prop9 = (left + top - topleft).clamp(
+            i64::from(-LEGACY_PROP_RANGE),
+            i64::from(LEGACY_PROP_RANGE - 1),
+        ) as i32;
+        let mut node = 0usize;
+        let cluster = loop {
+            match self.0[node] {
+                TreeNode::Split {
+                    val, left, right, ..
+                } => node = if prop9 > val { left } else { right } as usize,
+                TreeNode::Leaf { id, .. } => break id as usize,
+            }
+        };
+        let pred = clamped_gradient(left, top, topleft);
+        let dec = ReaderGeneric.read(reader, histograms, br, cluster);
+        dec.wrapping_add(pred as i32)
+    }
+}
+
 struct SingleGradientOnly<R> {
     clustered_ctx: usize,
     reader: R,
@@ -493,6 +537,7 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
     header: &GroupHeader,
     storage: ModularStorage,
     tree_scratch: &mut TreeScratch,
+    #[cfg(feature = "allow-decoding-invalid-files")] legacy_gradient_property: bool,
     run: F,
 ) -> Result<()> {
     // TODO(veluca): consider skipping the pruning if header.uses_global_tree is true.
@@ -630,6 +675,25 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
             clustered_ctx: *id as usize,
             reader: ReaderGeneric,
         });
+    }
+
+    #[cfg(feature = "allow-decoding-invalid-files")]
+    if legacy_gradient_property
+        && used_properties == 1 << GRADIENT_PROPERTY
+        && used_predictors == 1 << (Predictor::Gradient as usize)
+        && pruned_tree.iter().all(|n| match *n {
+            TreeNode::Split { val, .. } => {
+                (-LEGACY_PROP_RANGE - 1..LEGACY_PROP_RANGE - 1).contains(&val)
+            }
+            TreeNode::Leaf {
+                predictor,
+                offset,
+                multiplier,
+                ..
+            } => predictor == Predictor::Gradient && offset == 0 && multiplier == 1,
+        })
+    {
+        return run(&mut LegacyGradientOnly(pruned_tree));
     }
 
     let uses_non420 = !tree.histograms.can_use_config_420_fast_path();

@@ -27,6 +27,8 @@ pub struct InvalidFileWorkarounds {
     pub ignore_nonzero_padding: bool,
     /// Skip checking the final ANS stream checksum.
     pub ignore_ans_checksum: bool,
+    /// Emulate libjxl <= 0.12's gradient-only modular fast path clamping property 9 to `[-8192, 8191]`.
+    pub legacy_libjxl_gradient_property: bool,
 }
 
 #[non_exhaustive]
