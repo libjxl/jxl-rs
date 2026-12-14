@@ -620,11 +620,11 @@ impl PatchesDictionary {
                         &patches_histograms,
                         br,
                         PatchContext::PatchBlendMode as usize,
-                    ) as u8;
-                    let blend_mode = match PatchBlendMode::from_u8(maybe_blend_mode) {
+                    );
+                    let blend_mode = match PatchBlendMode::from_u32(maybe_blend_mode) {
                         None => {
                             return Err(Error::PatchesInvalidBlendMode(
-                                maybe_blend_mode,
+                                maybe_blend_mode.min(u8::MAX as u32) as u8,
                                 PatchBlendMode::NUM_BLEND_MODES,
                             ));
                         }
