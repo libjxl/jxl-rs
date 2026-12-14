@@ -321,6 +321,7 @@ pub(super) fn decode_modular_channel(
     br: &mut BitReader,
     storage: ModularStorage,
     scratch_space: &mut ScratchSpace,
+    legacy_gradient_property: bool,
 ) -> Result<()> {
     debug!("reading channel");
     let size = buffers[chan].size(storage);
@@ -329,7 +330,9 @@ pub(super) fn decode_modular_channel(
         tree_scratch,
         ..
     } = scratch_space;
-    if size.0 * size.1 <= SMALL_CHANNEL_THRESHOLD {
+    // libjxl's gradient-only fast path, which legacy mode emulates, applies to channels of any
+    // size, so the specialized trees have to see small channels too.
+    if size.0 * size.1 <= SMALL_CHANNEL_THRESHOLD && !legacy_gradient_property {
         let mut decoder = FullTree::new(
             tree,
             &header.wp_header,
@@ -361,6 +364,7 @@ pub(super) fn decode_modular_channel(
         header,
         storage,
         tree_scratch,
+        legacy_gradient_property,
         |t| {
             decode_modular_channel_impl(
                 t,

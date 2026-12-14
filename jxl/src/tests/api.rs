@@ -27,6 +27,49 @@ fn decode_ooo_jxlp_invalid_animated_container() {
     );
 }
 
+// Lossless float32 (5120x12) written by libjxl 0.12, whose gradient-only fast path clamped
+// property 9 to [-8192, 8191] instead of wrapping it. It is only readable with the legacy
+// option; the expected hash is djxl 0.12's output (FNV-1a over the f32 bits, NaN as
+// 0x7fc00000).
+#[test]
+fn decode_legacy_libjxl_gradient_property() {
+    let data = std::fs::read("resources/test/legacy_gradient_property_f32.jxl").unwrap();
+    assert!(decode::<f32>(&data, Default::default()).is_err());
+
+    let frames = decode::<f32>(
+        &data,
+        DecodeParams {
+            legacy_libjxl_gradient_property: true,
+            // The image stores NaN samples (no-data), which the harness would otherwise
+            // report as unwritten pixels; the hash below checks every sample instead.
+            allow_partial: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 1);
+    let image = &frames[0][0];
+    let (width, height) = image.size();
+    assert_eq!(width % 5120, 0);
+    assert_eq!(height, 12);
+    let stride = width / 5120;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut finite = 0;
+    for y in 0..height {
+        for value in image.row(y).iter().step_by(stride) {
+            let bits = if value.is_nan() {
+                0x7fc0_0000
+            } else {
+                finite += 1;
+                value.to_bits()
+            };
+            hash = (hash ^ u64::from(bits)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    assert_eq!(finite, 11_955);
+    assert_eq!(hash, 0x12af_a16b_d5fd_208f);
+}
+
 #[test]
 fn test_preview_size_none_for_regular_files() {
     let file = std::fs::read("resources/test/basic.jxl").unwrap();

@@ -134,6 +134,7 @@ pub struct DecoderState {
     // This rect is already unoriented and downsampled.
     pub output_viewport: Rect,
     pub level5_limits: bool,
+    pub legacy_gradient_property: bool,
     pub sample_limit: Option<usize>,
     // Whether the latest level 1 LF frame was fully rendered.
     // If this is set to `true`, early flushing in the main frame
@@ -185,6 +186,7 @@ impl DecoderState {
             output_downsampling_shift: downsample_factor as u32,
             output_viewport,
             level5_limits,
+            legacy_gradient_property: options.legacy_libjxl_gradient_property,
             sample_limit: options.sample_limit,
             lf_frame_was_rendered: false,
         }

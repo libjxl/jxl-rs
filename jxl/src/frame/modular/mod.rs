@@ -271,6 +271,7 @@ pub struct FullModularImage {
     recycler: Arc<BufferRecycler>,
     storage: ModularStorage,
     pub(super) level5_limits: bool,
+    pub(super) legacy_gradient_property: bool,
 }
 
 fn max_modular_transforms(level5_limits: bool) -> usize {
@@ -315,6 +316,7 @@ impl FullModularImage {
         sample_limit: Option<usize>,
         storage: ModularStorage,
         level5_limits: bool,
+        legacy_gradient_property: bool,
     ) -> Result<Self> {
         let mut channels = vec![];
         for c in 0..modular_color_channels {
@@ -376,6 +378,7 @@ impl FullModularImage {
                 recycler,
                 storage,
                 level5_limits,
+                legacy_gradient_property,
             });
         }
 
@@ -563,6 +566,7 @@ impl FullModularImage {
             recycler,
             storage,
             level5_limits,
+            legacy_gradient_property,
         })
     }
 
@@ -595,6 +599,7 @@ impl FullModularImage {
                     &mut scratch,
                     &self.recycler,
                     self.level5_limits,
+                    self.legacy_gradient_property,
                 )
             },
         );
@@ -691,6 +696,7 @@ impl FullModularImage {
                     &mut scratch,
                     &self.recycler,
                     self.level5_limits,
+                    self.legacy_gradient_property,
                 )?;
                 Ok(())
             },
@@ -1090,6 +1096,7 @@ pub(super) fn decode_vardct_lf(
     storage: ModularStorage,
     recycler: &BufferRecycler,
     level5_limits: bool,
+    legacy_gradient_property: bool,
 ) -> Result<()> {
     let extra_precision = br.read(2)?;
     debug!(?extra_precision);
@@ -1138,6 +1145,7 @@ pub(super) fn decode_vardct_lf(
         &mut scratch_space,
         recycler,
         level5_limits,
+        legacy_gradient_property,
     )?;
     drop(scratch_space);
     dequant_lf(
@@ -1174,6 +1182,7 @@ pub(super) fn decode_hf_metadata(
     storage: ModularStorage,
     recycler: &BufferRecycler,
     level5_limits: bool,
+    legacy_gradient_property: bool,
 ) -> Result<()> {
     let stream_id = ModularStreamId::LFMeta(group).get_id(frame_header);
     debug!(?stream_id);
@@ -1217,6 +1226,7 @@ pub(super) fn decode_hf_metadata(
         &mut scratch_space,
         recycler,
         level5_limits,
+        legacy_gradient_property,
     )?;
     drop(scratch_space);
     if storage == ModularStorage::I16 {
@@ -1322,6 +1332,7 @@ pub(super) fn decode_quant_table(
     recycler: &BufferRecycler,
     storage: ModularStorage,
     level5_limits: bool,
+    legacy_gradient_property: bool,
 ) -> Result<Vec<i32>> {
     let bit_depth = BitDepth::integer_samples(8);
     let mut image = [
@@ -1357,6 +1368,7 @@ pub(super) fn decode_quant_table(
         &mut scratch_space,
         recycler,
         level5_limits,
+        legacy_gradient_property,
     )?;
     drop(scratch_space);
     let mut qtable = Vec::with_capacity(required_size_x * required_size_y * 3);

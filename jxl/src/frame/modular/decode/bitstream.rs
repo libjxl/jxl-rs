@@ -220,6 +220,7 @@ pub(in crate::frame::modular) fn decode_modular_subbitstream(
     scratch_space: &mut ScratchSpace,
     recycler: &BufferRecycler,
     level5_limits: bool,
+    legacy_gradient_property: bool,
 ) -> Result<()> {
     // Skip decoding if all grids are zero-sized.
     let is_empty = buffers
@@ -321,6 +322,7 @@ pub(in crate::frame::modular) fn decode_modular_subbitstream(
                 br,
                 storage,
                 scratch_space,
+                legacy_gradient_property,
             ) {
                 reader.reclaim_lz77_scratch(&mut scratch_space.lz77_window);
                 if let Some(p) = partial_decoded_buffers {

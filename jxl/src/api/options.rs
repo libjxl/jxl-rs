@@ -54,6 +54,15 @@ pub struct JxlDecoderOptions {
     /// When [`ProfileLevel::Main5`], enforces Level 5 complexity constraints defined by ISO/IEC 18181-1.
     /// When [`ProfileLevel::Main10`], allows Level 10 limits (which requires a container with a Level 10 `jxll` box).
     pub max_profile_level: ProfileLevel,
+    /// Decode the gradient property (`W + N - NW`) of gradient-only MA trees the way
+    /// libjxl up to 0.12 did in its fast path: computed in 64 bits and clamped,
+    /// instead of wrapped to 32 bits as the specification and the general path do.
+    ///
+    /// libjxl encoders up to 0.12 used the same fast path, so some lossless 32-bit
+    /// (for example float) images they wrote only decode with this option. Those
+    /// images usually fail with an error in the default mode, so a caller can retry
+    /// with this option after a failed decode. Default: false.
+    pub legacy_libjxl_gradient_property: bool,
     #[cfg(test)]
     pub test_options: TestOptions,
 }
@@ -105,6 +114,7 @@ impl Default for JxlDecoderOptions {
             scan_frames_only: false,
             request_aux_boxes: Vec::new(),
             max_profile_level: ProfileLevel::Main5,
+            legacy_libjxl_gradient_property: false,
             #[cfg(test)]
             test_options: TestOptions::default(),
         }

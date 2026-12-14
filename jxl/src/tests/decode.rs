@@ -31,6 +31,7 @@ pub struct DecodeParams<'a, T: ImageDataType = f32> {
     pub sample_limit: Option<usize>,
     pub downsample_factor: u8,
     pub crop_region: Option<Rect>,
+    pub legacy_libjxl_gradient_property: bool,
 }
 
 impl<'a, T: ImageDataType> Default for DecodeParams<'a, T> {
@@ -50,6 +51,7 @@ impl<'a, T: ImageDataType> Default for DecodeParams<'a, T> {
             sample_limit: None,
             downsample_factor: 0,
             crop_region: None,
+            legacy_libjxl_gradient_property: false,
         }
     }
 }
@@ -77,6 +79,7 @@ pub fn decode<'a, T: ImageDataType>(
         adjust_orientation: params.adjust_orientation,
         alpha_mode: params.alpha_mode,
         sample_limit: params.sample_limit,
+        legacy_libjxl_gradient_property: params.legacy_libjxl_gradient_property,
         max_profile_level: ProfileLevel::Main10,
         test_options: TestOptions {
             use_simple_pipeline: params.use_simple_pipeline,

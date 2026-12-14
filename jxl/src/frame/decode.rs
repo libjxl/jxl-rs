@@ -461,6 +461,7 @@ impl Frame {
                 self.decoder_state.sample_limit,
                 self.decoder_state.modular_storage(),
                 self.decoder_state.level5_limits,
+                self.decoder_state.legacy_gradient_property,
             )?;
 
             // Ensure that, if we call this function again, we resume from just after
@@ -534,6 +535,7 @@ impl Frame {
                 decoder_state.modular_storage(),
                 lf_global.modular_global.recycler(),
                 decoder_state.level5_limits,
+                decoder_state.legacy_gradient_property,
             )?;
         }
 
@@ -564,6 +566,7 @@ impl Frame {
                 decoder_state.modular_storage(),
                 lf_global.modular_global.recycler(),
                 decoder_state.level5_limits,
+                decoder_state.legacy_gradient_property,
             )?;
         }
         Ok(())

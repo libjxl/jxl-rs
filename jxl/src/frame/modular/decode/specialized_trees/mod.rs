@@ -369,6 +369,92 @@ impl<'a, R: Reader> ModularChannelDecoder for GradientOnly<'a, R> {
     }
 }
 
+/// libjxl up to 0.12 decoded (and encoded) gradient-only trees with a lookup table over
+/// `[-LEGACY_PROP_RANGE, LEGACY_PROP_RANGE)`, into which it clamped the gradient property after
+/// computing it in 64 bits. Every other path, and the specification, wrap the property to 32 bits.
+const LEGACY_PROP_RANGE: i32 = 512 << 4;
+
+/// Builds the table libjxl's `TreeToLookupTable` built for a pruned gradient-only tree. Returns
+/// false if libjxl would not have used its fast path for this tree.
+fn make_legacy_lut(tree: &[TreeNode], lut: &mut Vec<u8>, stack: &mut Vec<RangeAndNode>) -> bool {
+    lut.clear();
+    lut.resize(2 * LEGACY_PROP_RANGE as usize, 0);
+    stack.clear();
+    stack.push(RangeAndNode {
+        range: -LEGACY_PROP_RANGE..LEGACY_PROP_RANGE,
+        node: 0,
+    });
+    while let Some(RangeAndNode { range, node }) = stack.pop() {
+        match tree[node as usize] {
+            TreeNode::Split {
+                val, left, right, ..
+            } => {
+                if !(-LEGACY_PROP_RANGE - 1..LEGACY_PROP_RANGE - 1).contains(&val) {
+                    return false;
+                }
+                let first_left = (val + 1).clamp(range.start, range.end);
+                stack.push(RangeAndNode {
+                    range: first_left..range.end,
+                    node: left,
+                });
+                stack.push(RangeAndNode {
+                    range: range.start..first_left,
+                    node: right,
+                });
+            }
+            TreeNode::Leaf {
+                predictor,
+                offset,
+                multiplier,
+                id,
+            } => {
+                if predictor != Predictor::Gradient || offset != 0 || multiplier != 1 {
+                    return false;
+                }
+                let start = (range.start + LEGACY_PROP_RANGE) as usize;
+                let end = (range.end + LEGACY_PROP_RANGE) as usize;
+                lut[start..end].fill(id as u8);
+            }
+        }
+    }
+    true
+}
+
+/// Decodes gradient-only trees the way libjxl up to 0.12 did; see
+/// `JxlDecoderOptions::legacy_libjxl_gradient_property`.
+struct LegacyGradientOnly<'a> {
+    lut: &'a [u8],
+}
+
+impl ModularChannelDecoder for LegacyGradientOnly<'_> {
+    #[inline(always)]
+    fn needs_toptop(&self) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn decode_one(
+        &mut self,
+        prediction_data: PredictionData,
+        _: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        let left = i64::from(prediction_data.left);
+        let top = i64::from(prediction_data.top);
+        let topleft = i64::from(prediction_data.topleft);
+        let prop9 = (left + top - topleft).clamp(
+            i64::from(-LEGACY_PROP_RANGE),
+            i64::from(LEGACY_PROP_RANGE - 1),
+        );
+        let cluster = self.lut[(prop9 + i64::from(LEGACY_PROP_RANGE)) as usize];
+        let pred = clamped_gradient(left, top, topleft);
+        let dec = ReaderGeneric.read(reader, histograms, br, cluster as usize);
+        dec.wrapping_add(pred as i32)
+    }
+}
+
 struct SingleGradientOnly<R> {
     clustered_ctx: usize,
     reader: R,
@@ -480,6 +566,7 @@ pub struct TreeScratch {
     pub(super) property_buffer: Vec<i32>,
     pub(super) references: Vec<i32>,
     pub(super) bitset_tree_scratch: BitsetTreeScratch,
+    pub(super) legacy_lut: Vec<u8>,
     // Exposed for delta palette.
     pub wp_scratch: WeightedPredictorScratch,
 }
@@ -493,6 +580,7 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
     header: &GroupHeader,
     storage: ModularStorage,
     tree_scratch: &mut TreeScratch,
+    legacy_gradient_property: bool,
     run: F,
 ) -> Result<()> {
     // TODO(veluca): consider skipping the pruning if header.uses_global_tree is true.
@@ -506,6 +594,7 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
         wp_scratch,
         references,
         bitset_tree_scratch,
+        legacy_lut,
     } = tree_scratch;
     pruned_tree.clear();
     queue.clear();
@@ -632,6 +721,16 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
         });
     }
 
+    let gradient_only = used_properties == 1 << GRADIENT_PROPERTY
+        && used_predictors == 1 << (Predictor::Gradient as usize);
+
+    if legacy_gradient_property
+        && gradient_only
+        && make_legacy_lut(pruned_tree, legacy_lut, lut_stack)
+    {
+        return run(&mut LegacyGradientOnly { lut: legacy_lut });
+    }
+
     let uses_non420 = !tree.histograms.can_use_config_420_fast_path();
 
     let wp_only = used_properties == 1 << WEIGHTED_PROPERTY
@@ -663,9 +762,6 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
             return run(&mut wp);
         }
     }
-
-    let gradient_only = used_properties == 1 << GRADIENT_PROPERTY
-        && used_predictors == 1 << (Predictor::Gradient as usize);
 
     if !has_large_split && gradient_only {
         let lut_scratch = &mut bitset_tree_scratch.property_luts[0];
