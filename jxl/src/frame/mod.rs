@@ -194,6 +194,16 @@ impl DecoderState {
         }
     }
 
+    pub(crate) fn bit_reader<'a>(&self, data: &'a [u8]) -> crate::bit_reader::BitReader<'a> {
+        #[cfg_attr(not(feature = "allow-decoding-invalid-files"), allow(unused_mut))]
+        let mut br = crate::bit_reader::BitReader::new(data);
+        #[cfg(feature = "allow-decoding-invalid-files")]
+        {
+            br.workarounds = self.invalid_file_workarounds;
+        }
+        br
+    }
+
     pub fn modular_storage(&self) -> ModularStorage {
         #[cfg(test)]
         if !self.allow_16bit_modular_buffers {

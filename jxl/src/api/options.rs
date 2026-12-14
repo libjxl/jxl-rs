@@ -23,6 +23,8 @@ pub struct InvalidFileWorkarounds {
     /// Ignore `modular_16bit_sufficient` in the image header and always use 32-bit
     /// modular buffers.
     pub disable_16bit_modular_buffers: bool,
+    /// Ignore non-zero trailing padding bits when aligning a bit reader to a byte boundary.
+    pub ignore_nonzero_padding: bool,
 }
 
 #[non_exhaustive]

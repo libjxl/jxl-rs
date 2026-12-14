@@ -17,6 +17,8 @@ pub struct BitReader<'a> {
     bits_in_buf: usize,
     initial_bytes: usize,
     overread_bytes: usize,
+    #[cfg(feature = "allow-decoding-invalid-files")]
+    pub(crate) workarounds: crate::api::InvalidFileWorkarounds,
 }
 
 impl Debug for BitReader<'_> {
@@ -43,6 +45,8 @@ impl<'a> BitReader<'a> {
             bits_in_buf: 0,
             initial_bytes: data.len(),
             overread_bytes: 0,
+            #[cfg(feature = "allow-decoding-invalid-files")]
+            workarounds: Default::default(),
         }
     }
 
@@ -185,6 +189,10 @@ impl<'a> BitReader<'a> {
     #[inline(never)]
     pub fn jump_to_byte_boundary(&mut self) -> Result<(), Error> {
         if self.read(self.bits_to_next_byte())? != 0 {
+            #[cfg(feature = "allow-decoding-invalid-files")]
+            if self.workarounds.ignore_nonzero_padding {
+                return Ok(());
+            }
             return Err(Error::NonZeroPadding);
         }
         Ok(())

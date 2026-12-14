@@ -333,6 +333,10 @@ impl CodestreamParser {
         mut output_buffers: Option<&mut [JxlOutputBuffer]>,
         parallel_runner: &mut dyn JxlParallelRunner,
     ) -> Result<Event> {
+        #[cfg(feature = "allow-decoding-invalid-files")]
+        {
+            self.local_buffer.workarounds = decode_options.invalid_file_workarounds;
+        }
         if let Some(output_buffers) = &output_buffers {
             validate_output_buffers(output_buffers, self.pixel_format.as_ref())?;
         }

@@ -499,7 +499,7 @@ impl FrameInfo {
         do_flush: bool,
         parallel_runner: &mut dyn JxlParallelRunner,
     ) -> Result<bool> {
-        let mut br = BitReader::new(buf);
+        let mut br = frame.decoder_state.bit_reader(buf);
         frame.decode_lf_global(&mut br, !is_complete)?;
         {
             let lf_splitter = frame.lf_image.as_mut().map(LfImageSplitter::new);
@@ -565,7 +565,7 @@ impl FrameInfo {
         }
 
         if let Some(buf) = self.lf_global_section.take() {
-            frame.decode_lf_global(&mut BitReader::new(&buf.data), false)?;
+            frame.decode_lf_global(&mut frame.decoder_state.bit_reader(&buf.data), false)?;
             self.section_state.lf_global_done = true;
         }
 
@@ -593,7 +593,7 @@ impl FrameInfo {
                         decoder_state,
                         lf_global,
                         *group,
-                        &mut BitReader::new(&lf_section.data),
+                        &mut decoder_state.bit_reader(&lf_section.data),
                         lf_splitter.as_ref(),
                         hf_meta_splitter.as_ref(),
                     )?;
@@ -615,7 +615,7 @@ impl FrameInfo {
         }
 
         if let Some(hf_global) = self.hf_global_section.take() {
-            frame.decode_hf_global(&mut BitReader::new(&hf_global.data))?;
+            frame.decode_hf_global(&mut frame.decoder_state.bit_reader(&hf_global.data))?;
             frame.finalize_lf(parallel_runner)?;
             self.section_state.hf_global_done = true;
         }
@@ -638,7 +638,7 @@ impl FrameInfo {
                     break;
                 };
                 self.section_state.completed_passes[g] += 1;
-                sections.push((pass, BitReader::new(&s.data)));
+                sections.push((pass, frame.decoder_state.bit_reader(&s.data)));
             }
             if !sections.is_empty() {
                 group_readers.push((g, sections));
@@ -723,7 +723,7 @@ impl FrameInfo {
                     return Ok(());
                 }
             } else {
-                let _ = frame.decode_lf_global(&mut BitReader::new(section), true);
+                let _ = frame.decode_lf_global(&mut frame.decoder_state.bit_reader(section), true);
             }
         }
 
