@@ -39,6 +39,7 @@ default = ["all-simd"]
 
 brotli = ["dep:brotli-decompressor"]
 shuttle = ["dep:shuttle"]
+allow-decoding-invalid-files = []
 
 all-simd = ["jxl_simd/all-simd"]
 sse42 = ["jxl_simd/sse42"]

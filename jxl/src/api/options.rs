@@ -12,6 +12,19 @@ pub struct TestOptions {
     pub disable_16bit_modular_buffers: bool,
 }
 
+/// Workarounds for decoding non-conforming files produced by buggy encoders.
+///
+/// Only available when the `allow-decoding-invalid-files` Cargo feature is enabled.
+/// All workarounds default to `false`.
+#[cfg(feature = "allow-decoding-invalid-files")]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InvalidFileWorkarounds {
+    /// Ignore `modular_16bit_sufficient` in the image header and always use 32-bit
+    /// modular buffers.
+    pub disable_16bit_modular_buffers: bool,
+}
+
 #[non_exhaustive]
 pub struct JxlDecoderOptions {
     /// If true (default), applies the orientation transform from the image
@@ -54,6 +67,9 @@ pub struct JxlDecoderOptions {
     /// When [`ProfileLevel::Main5`], enforces Level 5 complexity constraints defined by ISO/IEC 18181-1.
     /// When [`ProfileLevel::Main10`], allows Level 10 limits (which requires a container with a Level 10 `jxll` box).
     pub max_profile_level: ProfileLevel,
+    /// Workarounds for decoding non-conforming files.
+    #[cfg(feature = "allow-decoding-invalid-files")]
+    pub invalid_file_workarounds: InvalidFileWorkarounds,
     #[cfg(test)]
     pub test_options: TestOptions,
 }
@@ -105,6 +121,8 @@ impl Default for JxlDecoderOptions {
             scan_frames_only: false,
             request_aux_boxes: Vec::new(),
             max_profile_level: ProfileLevel::Main5,
+            #[cfg(feature = "allow-decoding-invalid-files")]
+            invalid_file_workarounds: InvalidFileWorkarounds::default(),
             #[cfg(test)]
             test_options: TestOptions::default(),
         }

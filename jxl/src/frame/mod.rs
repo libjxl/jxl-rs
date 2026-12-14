@@ -127,6 +127,8 @@ pub struct DecoderState {
     pub use_simple_pipeline: bool,
     #[cfg(test)]
     pub allow_16bit_modular_buffers: bool,
+    #[cfg(feature = "allow-decoding-invalid-files")]
+    invalid_file_workarounds: crate::api::InvalidFileWorkarounds,
     pub high_precision: bool,
     pub alpha_mode: AlphaMode,
     pub adjust_orientation: bool,
@@ -179,6 +181,8 @@ impl DecoderState {
             use_simple_pipeline: options.test_options.use_simple_pipeline,
             #[cfg(test)]
             allow_16bit_modular_buffers: !options.test_options.disable_16bit_modular_buffers,
+            #[cfg(feature = "allow-decoding-invalid-files")]
+            invalid_file_workarounds: options.invalid_file_workarounds,
             high_precision: options.high_precision,
             alpha_mode: options.alpha_mode,
             adjust_orientation: options.adjust_orientation,
@@ -193,6 +197,10 @@ impl DecoderState {
     pub fn modular_storage(&self) -> ModularStorage {
         #[cfg(test)]
         if !self.allow_16bit_modular_buffers {
+            return ModularStorage::I32;
+        }
+        #[cfg(feature = "allow-decoding-invalid-files")]
+        if self.invalid_file_workarounds.disable_16bit_modular_buffers {
             return ModularStorage::I32;
         }
         if self.file_header.image_metadata.modular_16bit_sufficient {
