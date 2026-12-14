@@ -25,6 +25,8 @@ pub struct InvalidFileWorkarounds {
     pub disable_16bit_modular_buffers: bool,
     /// Ignore non-zero trailing padding bits when aligning a bit reader to a byte boundary.
     pub ignore_nonzero_padding: bool,
+    /// Skip checking the final ANS stream checksum.
+    pub ignore_ans_checksum: bool,
 }
 
 #[non_exhaustive]
