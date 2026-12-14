@@ -11,6 +11,7 @@ use crate::api::{
 };
 use crate::color::tf::{self, TransferFunction};
 use crate::error::Result;
+use crate::headers::color_encoding::ColorSpace;
 use crate::headers::{FileHeader, OpsinInverseMatrix};
 use crate::render::{ErasedLocalState, RenderPipelineInPlaceStage};
 use crate::util::{Matrix3x3, inv_3x3_matrix, mul_3x3_matrix};
@@ -63,13 +64,23 @@ impl OutputColorInfo {
     }
 
     pub fn from_header(header: &FileHeader) -> Result<Self> {
-        let srgb_output = OutputColorInfo {
+        let mut srgb_output = OutputColorInfo {
             luminances: SRGB_LUMINANCES,
             intensity_target: header.image_metadata.tone_mapping.intensity_target,
             opsin: header.transform_data.opsin_inverse_matrix.clone(),
             tf: TransferFunction::Srgb,
         };
         if header.image_metadata.color_encoding.want_icc {
+            if header.image_metadata.color_encoding.color_space == ColorSpace::Gray {
+                let f64_luminances = SRGB_LUMINANCES.map(|lum| lum as f64);
+                let srgb_to_luminance: Matrix3x3<f64> =
+                    [f64_luminances, f64_luminances, f64_luminances];
+                let inverse_matrix = mul_3x3_matrix(
+                    &srgb_to_luminance,
+                    &Self::opsin_matrix_to_matrix3x3(srgb_output.opsin.inverse_matrix),
+                );
+                srgb_output.opsin.inverse_matrix = Self::matrix3x3_to_opsin_matrix(inverse_matrix);
+            }
             return Ok(srgb_output);
         }
 
@@ -610,4 +621,27 @@ mod test {
     }
 
     test_all_instruction_sets!(xyb_process_scalar_equivalent);
+
+    #[test]
+    fn from_header_want_icc_gray_applies_luma() -> Result<()> {
+        use crate::bit_reader::BitReader;
+        use crate::headers::JxlHeader;
+
+        // Minimal 8x8 all-default FileHeader (signature + small 8x8 + default metadata/transform).
+        let mut br = BitReader::new(&[0xff, 0x0a, 0x41, 0x06]);
+        let rgb_header = FileHeader::read(&mut br)?;
+        let rgb = OutputColorInfo::from_header(&rgb_header)?;
+
+        let mut gray_header = rgb_header;
+        gray_header.image_metadata.color_encoding.color_space = ColorSpace::Gray;
+        let expected = OutputColorInfo::from_header(&gray_header)?;
+
+        let mut icc_gray_header = gray_header;
+        icc_gray_header.image_metadata.color_encoding.want_icc = true;
+        let actual = OutputColorInfo::from_header(&icc_gray_header)?;
+
+        assert_ne!(actual.opsin.inverse_matrix, rgb.opsin.inverse_matrix);
+        assert_eq!(actual.opsin.inverse_matrix, expected.opsin.inverse_matrix);
+        Ok(())
+    }
 }
