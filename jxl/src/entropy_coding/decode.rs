@@ -580,6 +580,10 @@ impl SymbolReader {
     pub fn check_final_state(self, histograms: &Histograms, br: &mut BitReader) -> Result<()> {
         self.errors.check_for_error()?;
         br.check_for_error()?;
+        #[cfg(feature = "allow-decoding-invalid-files")]
+        if br.workarounds.ignore_ans_checksum {
+            return Ok(());
+        }
         match &histograms.codes {
             Codes::Huffman(_) => Ok(()),
             Codes::Ans(_) => self.ans_reader.check_final_state(),
