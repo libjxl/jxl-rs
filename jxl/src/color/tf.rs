@@ -154,10 +154,10 @@ pub fn linear_to_pq_simd_vec<D: SimdDescriptor>(
     let a_scaled = a * y_mult;
     let a_1_4 = a_scaled.sqrt().sqrt();
 
-    // Use small polynomial for a < 1e-4, regular polynomial otherwise
+    // Use small polynomial for a_scaled < 1e-4, regular polynomial otherwise
     let y_small = eval_rational_poly_simd(d, a_1_4, PQ_INV_EOTF_P_SMALL, PQ_INV_EOTF_Q_SMALL);
     let y_large = eval_rational_poly_simd(d, a_1_4, PQ_INV_EOTF_P, PQ_INV_EOTF_Q);
-    let y = threshold.gt(a).if_then_else_f32(y_small, y_large);
+    let y = threshold.gt(a_scaled).if_then_else_f32(y_small, y_large);
 
     y.copysign(s)
         .max(D::F32Vec::splat(d, 0.0))
@@ -586,6 +586,22 @@ mod test {
             assert_close!(all, &samples, &simd, 8e-7);
             Ok(())
         });
+    }
+
+    #[test]
+    fn linear_to_pq_simd_low_intensity_target() {
+        let d = jxl_simd::ScalarDescriptor::new().unwrap();
+        let threshold = jxl_simd::F32SimdVec::splat(d, 1e-4);
+        for intensity_target in [100.0f32, 255.0, 1000.0] {
+            let y_mult = jxl_simd::F32SimdVec::splat(d, intensity_target * 10000f32.recip());
+            let mut expected = vec![1e-6f32, 1e-5, 1e-4, 5e-4, 1e-3, 1e-2, 0.1, 1.0];
+            let actual: Vec<f32> = expected
+                .iter()
+                .map(|&s| linear_to_pq_simd_vec(d, y_mult, threshold, s))
+                .collect();
+            linear_to_pq_precise(intensity_target, &mut expected);
+            assert_close!(all, &expected, &actual, 1e-6);
+        }
     }
 
     #[test]
