@@ -283,12 +283,13 @@ impl<'a, 'b> PaletteStep<'a, 'b> {
             let is_single_channel = buf_out.len() == 1;
             for (c, out_buf) in buf_out.iter_mut().enumerate() {
                 let palette = Palette::new(&out_buf.bit_depth, c, buf_pal, storage);
-                // Avoid partial render overshoots going into the implicit cube.
-                // If we are not doing delta palette, we have a single channel, we have an actual
-                // palette, and we have partial data, almost certainly any overshoot is just due to
-                // partial rendering noise, so clip the index in those cases.
+                // Clamp single-channel palette indices to [0, palette_size - 1] when
+                // `num_deltas == 0` (matching libjxl's `UndoChannelPalette`, which lossy
+                // modular with single-channel palettes + Squeeze relies on) or during
+                // partial renders (to avoid partial-data overshoots into the implicit cube).
                 let palette_size = (palette.explicit.len() / storage.sample_size()) as i32;
-                let clip_cube = is_partial && palette_size != 0 && is_single_channel;
+                let clip_cube =
+                    palette_size != 0 && is_single_channel && (num_deltas == 0 || is_partial);
                 if storage == ModularStorage::I16 {
                     let in_rect = ImageRect::<i16>::from_raw(buf_in[0].data.as_rect());
                     let mut out_rect = ImageRectMut::<i16>::from_raw(out_buf.data.as_rect_mut());
