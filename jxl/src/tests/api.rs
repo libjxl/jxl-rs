@@ -2332,3 +2332,189 @@ fn test_box_parser_short_ftyp_and_duplicate_jxlc() {
         Err(Error::InvalidBox)
     ));
 }
+
+#[test]
+fn test_borrowed_sections_equivalence() {
+    use std::io::IoSliceMut;
+
+    use crate::api::JxlBitstreamInput;
+
+    struct NoSliceInput<'a>(&'a [u8]);
+
+    impl JxlBitstreamInput for NoSliceInput<'_> {
+        fn available_bytes(&mut self) -> std::io::Result<usize> {
+            Ok(self.0.len())
+        }
+
+        fn read(&mut self, bufs: &mut [IoSliceMut]) -> std::io::Result<usize> {
+            self.0.read(bufs)
+        }
+    }
+
+    fn decode_with(
+        data: &[u8],
+        use_slice: bool,
+        prefix_chunk_bytes: Option<usize>,
+    ) -> (Vec<Vec<u8>>, usize) {
+        let mut decoder = JxlDecoder::new(JxlDecoderOptions::default());
+        let mut pos = 0usize;
+        let mut out_bufs: Vec<Vec<u8>> = Vec::new();
+        let mut dims = (0usize, 0usize);
+        let mut spp = 0usize;
+        let mut in_frame = false;
+
+        loop {
+            let chunk_end = match prefix_chunk_bytes {
+                Some(limit) if pos < limit => (pos + 1024).min(limit).min(data.len()),
+                _ => data.len(),
+            };
+            let slice = &data[pos..chunk_end];
+            let before = slice.len();
+
+            fn make_out(
+                out_bufs: &mut [Vec<u8>],
+                dims: (usize, usize),
+                spp: usize,
+            ) -> Vec<JxlOutputBuffer<'_>> {
+                out_bufs
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(i, buf)| {
+                        let bpr = if i == 0 { dims.0 * spp } else { dims.0 };
+                        JxlOutputBuffer::new(buf, dims.1, bpr)
+                    })
+                    .collect()
+            }
+
+            let (ev, remaining) = if use_slice {
+                let mut inp = slice;
+                let ev = if in_frame {
+                    let mut bufs = make_out(&mut out_bufs, dims, spp);
+                    decoder.process(&mut inp, Some(&mut bufs), None).unwrap()
+                } else {
+                    decoder.process(&mut inp, None, None).unwrap()
+                };
+                (ev, inp.len())
+            } else {
+                let mut inp = NoSliceInput(slice);
+                let ev = if in_frame {
+                    let mut bufs = make_out(&mut out_bufs, dims, spp);
+                    decoder.process(&mut inp, Some(&mut bufs), None).unwrap()
+                } else {
+                    decoder.process(&mut inp, None, None).unwrap()
+                };
+                (ev, inp.0.len())
+            };
+
+            pos += before - remaining;
+            match ev {
+                Event::BasicInfo => {
+                    let info = decoder.basic_info().unwrap();
+                    dims = info.size;
+                    let num_ec = info.extra_channels.len();
+                    let mut pf = decoder.current_pixel_format().unwrap().clone();
+                    pf.color_data_format = Some(JxlDataFormat::U8 { bit_depth: 8 });
+                    for ec in &mut pf.extra_channel_format {
+                        *ec = Some(JxlDataFormat::U8 { bit_depth: 8 });
+                    }
+                    spp = pf.color_type.samples_per_pixel();
+                    decoder.set_pixel_format(pf).unwrap();
+                    out_bufs.clear();
+                    out_bufs.push(vec![0u8; dims.0 * dims.1 * spp]);
+                    for _ in 0..num_ec {
+                        out_bufs.push(vec![0u8; dims.0 * dims.1]);
+                    }
+                }
+                Event::FrameHeader => in_frame = true,
+                Event::FrameComplete { .. } => in_frame = false,
+                Event::Complete => break,
+                Event::NeedMoreInput { .. } => {
+                    assert!(pos < data.len(), "unexpected NeedMoreInput at EOF");
+                }
+            }
+        }
+        (out_bufs, pos)
+    }
+
+    for path in [
+        "resources/test/progressive_ac.jxl",
+        "resources/test/green_queen_modular_e3.jxl",
+        "resources/test/conformance_test_images/lossless_pfm.jxl",
+        "resources/test/zoltan_tasi_unsplash.jxl",
+    ] {
+        let data = std::fs::read(path).unwrap();
+        let (bulk, bulk_consumed) = decode_with(&data, true, None);
+        let (copied, copied_consumed) = decode_with(&data, false, None);
+        let (hybrid, hybrid_consumed) = decode_with(&data, true, Some(data.len() / 2));
+        assert_eq!(bulk, copied, "bulk vs copy mismatch on {path}");
+        assert_eq!(bulk, hybrid, "bulk vs hybrid mismatch on {path}");
+        assert_eq!(bulk_consumed, copied_consumed);
+        assert_eq!(bulk_consumed, hybrid_consumed);
+    }
+
+    // Container with jxlc followed by a trailing Exif box must borrow only inside jxlc
+    // and still parse the trailing aux box.
+    let codestream = std::fs::read("resources/test/green_queen_modular_e3.jxl").unwrap();
+    let exif_payload = b"\x00\x00\x00\x00Exif\x00\x00test";
+    let mut container = Vec::new();
+    container.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+    ]);
+    container.extend_from_slice(&make_box(b"ftyp", b"jxl \x00\x00\x00\x00jxl "));
+    container.extend_from_slice(&make_box(b"jxlc", &codestream));
+    container.extend_from_slice(&make_box(b"Exif", exif_payload));
+
+    let options = JxlDecoderOptions {
+        request_aux_boxes: vec![JxlAuxBoxType::EXIF],
+        ..Default::default()
+    };
+    let mut decoder = JxlDecoder::new(options);
+    decoder.close_input();
+    let mut input = container.as_slice();
+    assert_eq!(
+        decoder.process(&mut input, None, None).unwrap(),
+        Event::BasicInfo
+    );
+    let (w, h) = decoder.basic_info().unwrap().size;
+    let mut pf = decoder.current_pixel_format().unwrap().clone();
+    pf.color_data_format = Some(JxlDataFormat::U8 { bit_depth: 8 });
+    let spp = pf.color_type.samples_per_pixel();
+    decoder.set_pixel_format(pf).unwrap();
+    assert_eq!(
+        decoder.process(&mut input, None, None).unwrap(),
+        Event::FrameHeader
+    );
+    let mut pixels = vec![0u8; w * h * spp];
+    let mut out = [JxlOutputBuffer::new(&mut pixels, h, w * spp)];
+    assert!(matches!(
+        decoder.process(&mut input, Some(&mut out), None).unwrap(),
+        Event::FrameComplete { .. }
+    ));
+    assert_eq!(
+        decoder.process(&mut input, None, None).unwrap(),
+        Event::Complete
+    );
+    assert!(input.is_empty());
+    let aux = decoder.aux_boxes(JxlAuxBoxType::EXIF);
+    assert_eq!(aux.len(), 1);
+    assert_eq!(aux[0].raw_data(), exif_payload);
+
+    // Split across two jxlp boxes: must fall back cleanly and match bare codestream.
+    let split = codestream.len() / 2;
+    let mut jxlp_container = Vec::new();
+    jxlp_container.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+    ]);
+    jxlp_container.extend_from_slice(&make_box(b"ftyp", b"jxl \x00\x00\x00\x00jxl "));
+    let mut p0 = 0u32.to_be_bytes().to_vec();
+    p0.extend_from_slice(&codestream[..split]);
+    jxlp_container.extend_from_slice(&make_box(b"jxlp", &p0));
+    let mut p1 = 0x8000_0001u32.to_be_bytes().to_vec();
+    p1.extend_from_slice(&codestream[split..]);
+    jxlp_container.extend_from_slice(&make_box(b"jxlp", &p1));
+
+    let (bare_px, _) = decode_with(&codestream, true, None);
+    let (jxlp_px, jxlp_consumed) = decode_with(&jxlp_container, true, None);
+    assert_eq!(bare_px, jxlp_px);
+    assert_eq!(jxlp_consumed, jxlp_container.len());
+}

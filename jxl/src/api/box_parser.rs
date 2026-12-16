@@ -935,6 +935,34 @@ impl<'a> CodestreamInput<'a> {
         self.box_parser.mark_codestream_read(n);
         Ok(n)
     }
+
+    /// Returns a contiguous slice of `len` codestream bytes directly from the underlying
+    /// input without copying, if `len` bytes are immediately available within the current
+    /// codestream box and no buffered box-parser bytes precede them.
+    ///
+    /// The caller must consume those bytes via [`skip`](Self::skip) once done borrowing
+    /// the returned slice.
+    pub(super) fn peek_contiguous(&mut self, len: usize) -> Result<Option<&[u8]>> {
+        if len == 0 {
+            return Ok(Some(&[]));
+        }
+        match self.box_parser.advance_to_codestream(self.input) {
+            Ok(()) => {}
+            Err(Error::OutOfBounds(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        if self.box_parser.injected_jxlp().is_some() || !self.box_parser.local_buffer.is_empty() {
+            return Ok(None);
+        }
+        let ParseState::Codestream(r) = self.box_parser.state else {
+            return Ok(None);
+        };
+        if r.is_some_and(|rem| (len as u64) > rem) {
+            return Ok(None);
+        }
+        let slice = self.input.as_slice();
+        Ok((slice.len() >= len).then(|| &slice[..len]))
+    }
 }
 
 const FTYP_BOX: [u8; 20] = [
