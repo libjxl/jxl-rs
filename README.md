@@ -65,7 +65,7 @@ Add the integration crate and register the JPEG XL decoder before using
 ```toml
 [dependencies]
 image = "0.25"
-jxl-image-rs-integration = "0.6"
+jxl-image-rs-integration = "0.9"
 ```
 
 ```rust
