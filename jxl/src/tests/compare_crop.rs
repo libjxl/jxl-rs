@@ -8,7 +8,7 @@ use crate::api::{Event, JxlDecoder, JxlDecoderOptions, ProfileLevel};
 use crate::image::Rect;
 use crate::util::ShiftRightCeil;
 
-pub fn run(file: &[u8], downsample_factor: u8) {
+pub fn run(file: &[u8], downsampling_shift: u8) {
     let decoder = {
         let mut input = file;
         let options = JxlDecoderOptions {
@@ -27,15 +27,15 @@ pub fn run(file: &[u8], downsample_factor: u8) {
     let (width, height) = basic_info.size;
     let orientation = basic_info.orientation;
     let unoriented_output_size = (
-        width.shrc(downsample_factor),
-        height.shrc(downsample_factor),
+        width.shrc(downsampling_shift),
+        height.shrc(downsampling_shift),
     );
     let output_size = orientation.map_size(unoriented_output_size);
 
     let full = decode::<f32>(
         file,
         DecodeParams {
-            downsample_factor,
+            downsampling_shift,
             ..Default::default()
         },
     )
@@ -47,11 +47,11 @@ pub fn run(file: &[u8], downsample_factor: u8) {
         let crop_height = u.int_in_range((height / 8).max(1)..=(height / 2).max(1))?;
         let xlimit = width - crop_width;
         let ylimit = height - crop_height;
-        let x0 = u.int_in_range(0..=(xlimit >> downsample_factor))?;
-        let y0 = u.int_in_range(0..=(ylimit >> downsample_factor))?;
+        let x0 = u.int_in_range(0..=(xlimit >> downsampling_shift))?;
+        let y0 = u.int_in_range(0..=(ylimit >> downsampling_shift))?;
 
         let unoriented_crop = Rect {
-            origin: (x0 << downsample_factor, y0 << downsample_factor),
+            origin: (x0 << downsampling_shift, y0 << downsampling_shift),
             size: (crop_width, crop_height),
         };
         let crop = orientation.display_rect(unoriented_crop, (width, height));
@@ -59,8 +59,8 @@ pub fn run(file: &[u8], downsample_factor: u8) {
         let unoriented_output_rect = Rect {
             origin: (x0, y0),
             size: (
-                crop_width.shrc(downsample_factor),
-                crop_height.shrc(downsample_factor),
+                crop_width.shrc(downsampling_shift),
+                crop_height.shrc(downsampling_shift),
             ),
         };
         let output_rect = orientation.display_rect(unoriented_output_rect, unoriented_output_size);
@@ -70,7 +70,7 @@ pub fn run(file: &[u8], downsample_factor: u8) {
         let cropped = decode::<f32>(
             file,
             DecodeParams {
-                downsample_factor,
+                downsampling_shift,
                 crop_region: Some(crop),
                 ..Default::default()
             },

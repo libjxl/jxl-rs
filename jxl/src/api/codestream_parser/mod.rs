@@ -137,7 +137,7 @@ pub(super) struct CodestreamParser {
     // Output information
     pub output_color_profile: Option<JxlColorProfile>,
     pub pixel_format: Option<JxlPixelFormat>,
-    pub downsample_factor: u8,
+    pub downsampling_shift: u8,
     // This rect is unoriented but not downsampled.
     pub crop_region: Rect,
 
@@ -170,7 +170,7 @@ impl CodestreamParser {
             state: ParserState::FileHeader,
             output_color_profile: None,
             pixel_format: None,
-            downsample_factor: 0,
+            downsampling_shift: 0,
             crop_region: Rect {
                 origin: (0, 0),
                 size: (0, 0),
@@ -200,7 +200,7 @@ impl CodestreamParser {
         self.header_needed_bytes = None;
         self.output_color_profile = None;
         self.pixel_format = None;
-        self.downsample_factor = 0;
+        self.downsampling_shift = 0;
         self.crop_region = Rect {
             origin: (0, 0),
             size: (0, 0),
@@ -348,7 +348,7 @@ impl CodestreamParser {
                             let level5_limits = level5_limits(input, decode_options);
                             c.image_info.parse_file_header(
                                 decode_options,
-                                c.downsample_factor,
+                                c.downsampling_shift,
                                 br,
                                 bits,
                                 level5_limits,
@@ -459,10 +459,10 @@ impl CodestreamParser {
 
                     let level5_limits = level5_limits(input, decode_options);
                     let file_header = self.image_info.file_header();
-                    let downsample_factor = if is_preview {
+                    let downsampling_shift = if is_preview {
                         0
                     } else {
-                        self.downsample_factor
+                        self.downsampling_shift
                     };
                     let crop_region = if is_preview {
                         let preview = file_header.image_metadata.preview.as_ref().unwrap();
@@ -472,7 +472,7 @@ impl CodestreamParser {
                         }
                     } else {
                         self.crop_region
-                            .downsample_ceil((downsample_factor, downsample_factor))
+                            .downsample_ceil((downsampling_shift, downsampling_shift))
                     };
                     self.frame_info.make_frame(
                         &mut self.local_buffer,
@@ -483,7 +483,7 @@ impl CodestreamParser {
                         self.output_color_profile.as_ref().unwrap(),
                         process_mode,
                         level5_limits,
-                        downsample_factor,
+                        downsampling_shift,
                         crop_region,
                     )?;
 

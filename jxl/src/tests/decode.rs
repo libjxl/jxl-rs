@@ -29,7 +29,7 @@ pub struct DecodeParams<'a, T: ImageDataType = f32> {
     pub alpha_mode: AlphaMode,
     pub adjust_orientation: bool,
     pub sample_limit: Option<usize>,
-    pub downsample_factor: u8,
+    pub downsampling_shift: u8,
     pub crop_region: Option<Rect>,
 }
 
@@ -48,7 +48,7 @@ impl<'a, T: ImageDataType> Default for DecodeParams<'a, T> {
             alpha_mode: AlphaMode::AsIs,
             adjust_orientation: true,
             sample_limit: None,
-            downsample_factor: 0,
+            downsampling_shift: 0,
             crop_region: None,
         }
     }
@@ -85,7 +85,7 @@ pub fn decode<'a, T: ImageDataType>(
         ..Default::default()
     };
     let mut decoder = JxlDecoder::new(options);
-    decoder.set_downsample_factor(params.downsample_factor)?;
+    decoder.set_downsampling_shift(params.downsampling_shift)?;
 
     let original_input_len = input.len();
     let mut chunk_input = &input[0..0];

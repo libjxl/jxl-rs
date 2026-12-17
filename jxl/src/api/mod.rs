@@ -78,7 +78,7 @@ impl JxlBasicInfo {
         &mut self,
         file_header: &FileHeader,
         adjust_orientation: bool,
-        downsample_factor: u8,
+        downsampling_shift: u8,
         crop_region: Rect,
     ) {
         let mut size = crop_region.size;
@@ -86,8 +86,8 @@ impl JxlBasicInfo {
             size = file_header.image_metadata.orientation.map_size(size);
         }
         self.size = (
-            size.0.shrc(downsample_factor),
-            size.1.shrc(downsample_factor),
+            size.0.shrc(downsampling_shift),
+            size.1.shrc(downsampling_shift),
         );
     }
 }

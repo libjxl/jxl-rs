@@ -68,7 +68,7 @@ impl ImageInfo {
     pub fn parse_file_header(
         &mut self,
         decode_options: &JxlDecoderOptions,
-        downsample_factor: u8,
+        downsampling_shift: u8,
         br: &mut BitReader,
         bits: &mut usize,
         level5_limits: bool,
@@ -151,7 +151,7 @@ impl ImageInfo {
         basic_info.update_size(
             &file_header,
             decode_options.adjust_orientation,
-            downsample_factor,
+            downsampling_shift,
             Rect {
                 origin: (0, 0),
                 size,
@@ -211,7 +211,7 @@ impl CodestreamParser {
         basic_info.update_size(
             file_header,
             options.adjust_orientation,
-            self.downsample_factor,
+            self.downsampling_shift,
             self.crop_region,
         );
     }

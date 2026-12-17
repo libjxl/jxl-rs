@@ -247,7 +247,7 @@ impl FrameInfo {
         output_profile: &JxlColorProfile,
         process_mode: ProcessMode,
         level5_limits: bool,
-        downsample_factor: u8,
+        downsampling_shift: u8,
         output_viewport: Rect,
     ) -> Result<()> {
         self.section_size = toc.entries.iter().map(|x| *x as u64).sum();
@@ -280,7 +280,7 @@ impl FrameInfo {
                         file_header.clone(),
                         decode_options,
                         level5_limits,
-                        downsample_factor,
+                        downsampling_shift,
                         output_viewport,
                     )
                 });
