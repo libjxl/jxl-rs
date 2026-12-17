@@ -13,10 +13,10 @@ macro_rules! declare_test_file_common {
                 crate::tests::decode::decode::<f32>(&file, Default::default()).unwrap();
             }
 
-            fn [<compare_crop_downsampled_ $ident>](downsample_factor: u8) {
+            fn [<compare_crop_downsampled_ $ident>](downsampling_shift: u8) {
                 let path = std::path::Path::new("resources/test/").join($path);
                 let file = std::fs::read(&path).unwrap();
-                crate::tests::compare_crop::run(&file, downsample_factor);
+                crate::tests::compare_crop::run(&file, downsampling_shift);
             }
 
             #[test]
@@ -81,18 +81,18 @@ macro_rules! declare_test_file_common {
                 crate::tests::decode::scan_frames(&file, 1);
             }
 
-            fn [<compare_pipelines_downsampled_ $ident>](downsample_factor: u8) {
+            fn [<compare_pipelines_downsampled_ $ident>](downsampling_shift: u8) {
                 use crate::tests::decode;
 
                 let path = std::path::Path::new("resources/test/").join($path);
                 let file = std::fs::read(&path).unwrap();
                 let simple_frames = decode::decode(&file, decode::DecodeParams {
                     use_simple_pipeline: true,
-                    downsample_factor,
+                    downsampling_shift,
                     ..Default::default()
                 }).unwrap();
                 let frames = decode::decode(&file, decode::DecodeParams {
-                    downsample_factor,
+                    downsampling_shift,
                     ..Default::default()
                 }).unwrap();
                 assert_eq!(frames.len(), simple_frames.len());

@@ -62,9 +62,9 @@ struct Opt {
     #[clap(long, short, action)]
     info: bool,
 
-    /// Render at 1 / 2^factor resolution (0 = full resolution, maximum 3).
+    /// Render at 1 / 2^shift resolution (0 = full resolution, maximum 3).
     #[clap(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=3))]
-    downsample_factor: u8,
+    downsampling_shift: u8,
 
     /// Use high precision mode for decoding
     #[clap(long)]
@@ -181,7 +181,7 @@ fn main() -> Result<()> {
                 linear_output,
                 opt.render_interval,
                 opt.allow_partial_files,
-                opt.downsample_factor,
+                opt.downsampling_shift,
                 $prev_output,
             )
             .map_err(|err| {

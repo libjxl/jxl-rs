@@ -86,7 +86,7 @@ impl JxlDecoder {
     /// Resets the decoder to its initial state so it can be reused to decode a new file with the
     /// same [`JxlDecoderOptions`].
     ///
-    /// Downsample factor and crop region are also cleared.
+    /// Downsampling shift and crop region are also cleared.
     ///
     /// Internal buffers and scratch allocations are retained across resets to avoid repeated
     /// allocations when decoding multiple images.
@@ -184,42 +184,42 @@ impl JxlDecoder {
         Ok(())
     }
 
-    /// Sets the downsample factor for decoding.
+    /// Sets the downsampling shift for decoding.
     ///
-    /// The downsampling factor is an integer between 0 and 3 (both inclusive). If set above 0, the
-    /// decoder will render the final image downsampled by `2^factor` times.
+    /// The downsampling shift is an integer between 0 and 3 (both inclusive). If set above 0, the
+    /// decoder will render the final image downsampled by `2^shift` times.
     ///
-    /// This method may fail if crop region becomes unaligned when downsample factor is changed
+    /// This method may fail if crop region becomes unaligned when downsampling shift is changed
     /// (see [`Self::set_crop_region`].)
     ///
     /// # Errors
     ///
     /// - Returns API usage error when called after the first frame header is decoded.
-    /// - Returns an error if the downsampling factor is out of supported range.
-    pub fn set_downsample_factor(&mut self, factor: u8) -> Result<()> {
+    /// - Returns an error if the downsampling shift is out of supported range.
+    pub fn set_downsampling_shift(&mut self, shift: u8) -> Result<()> {
         if self.codestream_parser.frame_header_was_decoded() {
             return Err(Error::ApiUsageError(
-                "cannot change downsample factor after first frame header",
+                "cannot change downsampling shift after first frame header",
             ));
         }
-        if factor > 3 {
-            return Err(Error::InvalidOutputDownsamplingShift(factor));
+        if shift > 3 {
+            return Err(Error::InvalidOutputDownsamplingShift(shift));
         }
         let crop = self.codestream_parser.crop_region;
-        let mask = (1 << factor) - 1;
+        let mask = (1 << shift) - 1;
         if (crop.origin.0 | crop.origin.1) & mask != 0 {
             return Err(Error::InvalidCropRegion);
         }
 
-        self.codestream_parser.downsample_factor = factor;
+        self.codestream_parser.downsampling_shift = shift;
         self.codestream_parser.update_size(&self.options);
         Ok(())
     }
 
     /// Restricts visible-frame output to a region.
     ///
-    /// The region is expected to be in image coordinates before applying downsample factor. When
-    /// downsample factor is also set, this method returns an error if `origin` is
+    /// The region is expected to be in image coordinates before applying downsampling shift. When
+    /// downsampling shift is also set, this method returns an error if `origin` is
     /// not aligned to downsampled image grid *before applying image orientation.*
     ///
     /// This method will fail if frame decoding has already started. In that case, reset the
@@ -260,7 +260,7 @@ impl JxlDecoder {
             region = inverse.display_rect(region, size);
         }
 
-        let mask = (1 << self.codestream_parser.downsample_factor) - 1;
+        let mask = (1 << self.codestream_parser.downsampling_shift) - 1;
         if (region.origin.0 | region.origin.1) & mask != 0 {
             return Err(Error::InvalidCropRegion);
         }
@@ -281,7 +281,7 @@ impl JxlDecoder {
         // The render pipeline always adds ExtendToImageDimensionsStage which extends
         // frames to the full image size. So the output size is always the image size,
         // not the frame's upsampled size.
-        // Also, downsample factor and crop region are already applied to the size.
+        // Also, downsampling shift and crop region are already applied to the size.
         let basic_info = self.codestream_parser.image_info.basic_info();
         let size = if self.codestream_parser.in_preview_frame() {
             basic_info.preview_size.unwrap()

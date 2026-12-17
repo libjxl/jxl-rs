@@ -169,7 +169,7 @@ impl DecoderState {
         file_header: FileHeader,
         options: &JxlDecoderOptions,
         level5_limits: bool,
-        downsample_factor: u8,
+        downsampling_shift: u8,
         output_viewport: Rect,
     ) -> Self {
         Self {
@@ -186,7 +186,7 @@ impl DecoderState {
             high_precision: options.high_precision,
             alpha_mode: options.alpha_mode,
             adjust_orientation: options.adjust_orientation,
-            output_downsampling_shift: downsample_factor as u32,
+            output_downsampling_shift: downsampling_shift as u32,
             output_viewport,
             level5_limits,
             sample_limit: options.sample_limit,
