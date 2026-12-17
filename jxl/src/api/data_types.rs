@@ -348,6 +348,7 @@ pub struct JxlFrameHeader {
 
 /// Progressive decoding status for a frame, ordered from coarsest (`Pass8x`) to finest (`Pass1x`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum JxlProgressiveStatus {
     /// 8x downsampled (DC / LF) data is complete.
     Pass8x,
