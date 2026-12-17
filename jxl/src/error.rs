@@ -158,7 +158,7 @@ pub enum Error {
     #[error("Invalid alpha channel for blending: {0}, limit is {1}")]
     PatchesInvalidAlphaChannel(usize, usize),
     #[error("Invalid patch blend mode: {0}, limit is {1}")]
-    PatchesInvalidBlendMode(u8, u8),
+    PatchesInvalidBlendMode(u32, u8),
     #[error("Invalid Patch: negative {0}-coordinate: {1} base {0},  {2} delta {0}")]
     PatchesInvalidDelta(String, usize, i32),
     #[error(
