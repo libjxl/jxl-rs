@@ -89,7 +89,7 @@ impl PatchBlendMode {
             6 => Ok(PatchBlendMode::AlphaWeightedAddAbove),
             7 => Ok(PatchBlendMode::AlphaWeightedAddBelow),
             _ => Err(Error::PatchesInvalidBlendMode(
-                i,
+                i as u32,
                 PatchBlendMode::NUM_BLEND_MODES,
             )),
         }
@@ -624,7 +624,7 @@ impl PatchesDictionary {
                     let blend_mode = match PatchBlendMode::from_u32(maybe_blend_mode) {
                         None => {
                             return Err(Error::PatchesInvalidBlendMode(
-                                maybe_blend_mode.min(u8::MAX as u32) as u8,
+                                maybe_blend_mode,
                                 PatchBlendMode::NUM_BLEND_MODES,
                             ));
                         }
