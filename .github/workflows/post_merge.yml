@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4]
+        partition: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -72,11 +72,11 @@ jobs:
         with:
           name: nextest-archive
 
-      - name: Run arbtest with extended budget (shard ${{ matrix.partition }}/4)
+      - name: Run arbtest with extended budget (shard ${{ matrix.partition }}/8)
         env:
           # 1min40sec
           ARBTEST_BUDGET_MS: 100000
-        run: cargo nextest run --archive-file nextest-archive.tar.zst --partition hash:${{ matrix.partition }}/4 --test-threads 1 --no-fail-fast
+        run: cargo nextest run --archive-file nextest-archive.tar.zst --partition hash:${{ matrix.partition }}/8 --test-threads 4 --no-fail-fast
 
   shuttle_post_merge:
     runs-on: ubuntu-latest
