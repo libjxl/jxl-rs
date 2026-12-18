@@ -18,6 +18,39 @@ use crate::render::save::{SaveChannelType, SaveStage};
 use crate::util::DITHER_TABLE;
 
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn f32_to_u8_simd_row<D: SimdDescriptor>(
+    d: D,
+    input: &[f32],
+    output: &mut [u8],
+    max: f32,
+    x0: usize,
+    dither_row: &[f32; 64],
+    channel: usize,
+    xsize: usize,
+) {
+    let simd_width = D::F32Vec::LEN;
+    let zero = D::F32Vec::splat(d, 0.0);
+    let scale = D::F32Vec::splat(d, max);
+    let dither_x_base = x0 + channel * 23;
+
+    for (block, (input_chunk, output_chunk)) in input
+        .chunks_exact(simd_width)
+        .zip(output.chunks_exact_mut(simd_width))
+        .take(xsize.div_ceil(simd_width))
+        .enumerate()
+    {
+        let x = block * simd_width;
+        let val = D::F32Vec::load(d, input_chunk);
+        let dither_x = (dither_x_base + x) % 32;
+        let dither = D::F32Vec::load(d, &dither_row[dither_x..]);
+        let dithered = val.mul_add(scale, dither);
+        let clamped = dithered.max(zero).min(scale);
+        clamped.round_store_u8(output_chunk);
+    }
+}
+
+#[inline(always)]
 fn f32_to_u8_simd<D: SimdDescriptor>(
     d: D,
     input: &[f32],
@@ -28,26 +61,8 @@ fn f32_to_u8_simd<D: SimdDescriptor>(
     xsize: usize,
 ) {
     let (x0, y0) = position;
-    let simd_width = D::F32Vec::LEN;
-    let zero = D::F32Vec::splat(d, 0.0);
-    let scale = D::F32Vec::splat(d, max);
-    let dither_y = (y0 + channel * 13) % 32;
-
-    for (block, (input_chunk, output_chunk)) in input
-        .chunks_exact(simd_width)
-        .zip(output.chunks_exact_mut(simd_width))
-        .take(xsize.div_ceil(simd_width))
-        .enumerate()
-    {
-        let x = block * simd_width;
-        let val = D::F32Vec::load(d, input_chunk);
-        let dither_x = (x0 + x + channel * 23) % 32;
-        let dither = D::F32Vec::load(d, &DITHER_TABLE[dither_y][dither_x..]);
-        let scaled = val * scale;
-        let dithered = scaled + dither;
-        let clamped = dithered.max(zero).min(scale);
-        clamped.round_store_u8(output_chunk);
-    }
+    let dither_row = &DITHER_TABLE[(y0 + channel * 13) % 32];
+    f32_to_u8_simd_row(d, input, output, max, x0, dither_row, channel, xsize);
 }
 
 simd_function!(
@@ -233,12 +248,13 @@ fn load_f32_as_u8<D: SimdDescriptor>(
     d: D,
     src: &[f32],
     max: f32,
-    pos: (usize, usize),
+    x0: usize,
+    dither_row: &[f32; 64],
     c: usize,
 ) -> D::U8Vec {
     let len = D::U8Vec::LEN;
     let mut buf = [0u8; 64];
-    f32_to_u8_simd(d, src, &mut buf[..len], max, pos, c, len);
+    f32_to_u8_simd_row(d, src, &mut buf[..len], max, x0, dither_row, c, len);
     D::U8Vec::load(d, &buf[..len])
 }
 
@@ -374,30 +390,34 @@ simd_function!(
     ) {
         let max_f32 = max as f32;
         let max_i32 = max as i32;
+        let dither_table = &**DITHER_TABLE;
+        let dr = &dither_table[(pos.1 + channels[0] * 13) % 32];
+        let dg = &dither_table[(pos.1 + channels[1] * 13) % 32];
+        let db = &dither_table[(pos.1 + channels[2] * 13) % 32];
         match alpha {
             AlphaU8::None => run_simd_chunks!(out, u8, U8Vec, 3, |n, out_chunk| {
-                let p = (pos.0 + n, pos.1);
-                let vr = load_f32_as_u8(d, &r[n..], max_f32, p, channels[0]);
-                let vg = load_f32_as_u8(d, &g[n..], max_f32, p, channels[1]);
-                let vb = load_f32_as_u8(d, &b[n..], max_f32, p, channels[2]);
+                let x = pos.0 + n;
+                let vr = load_f32_as_u8(d, &r[n..], max_f32, x, dr, channels[0]);
+                let vg = load_f32_as_u8(d, &g[n..], max_f32, x, dg, channels[1]);
+                let vb = load_f32_as_u8(d, &b[n..], max_f32, x, db, channels[2]);
                 U8SimdVec::store_interleaved_3(vr, vg, vb, out_chunk);
             }),
             AlphaU8::Opaque => {
                 let va = D::U8Vec::splat(d, max);
                 run_simd_chunks!(out, u8, U8Vec, 4, |n, out_chunk| {
-                    let p = (pos.0 + n, pos.1);
-                    let vr = load_f32_as_u8(d, &r[n..], max_f32, p, channels[0]);
-                    let vg = load_f32_as_u8(d, &g[n..], max_f32, p, channels[1]);
-                    let vb = load_f32_as_u8(d, &b[n..], max_f32, p, channels[2]);
+                    let x = pos.0 + n;
+                    let vr = load_f32_as_u8(d, &r[n..], max_f32, x, dr, channels[0]);
+                    let vg = load_f32_as_u8(d, &g[n..], max_f32, x, dg, channels[1]);
+                    let vb = load_f32_as_u8(d, &b[n..], max_f32, x, db, channels[2]);
                     U8SimdVec::store_interleaved_4(vr, vg, vb, va, out_chunk);
                 });
             }
             AlphaU8::I16(a, a_scale) => {
                 run_simd_chunks!(out, u8, U8Vec, 4, |n, out_chunk| {
-                    let p = (pos.0 + n, pos.1);
-                    let vr = load_f32_as_u8(d, &r[n..], max_f32, p, channels[0]);
-                    let vg = load_f32_as_u8(d, &g[n..], max_f32, p, channels[1]);
-                    let vb = load_f32_as_u8(d, &b[n..], max_f32, p, channels[2]);
+                    let x = pos.0 + n;
+                    let vr = load_f32_as_u8(d, &r[n..], max_f32, x, dr, channels[0]);
+                    let vg = load_f32_as_u8(d, &g[n..], max_f32, x, dg, channels[1]);
+                    let vb = load_f32_as_u8(d, &b[n..], max_f32, x, db, channels[2]);
                     let va = load_i16_as_u8(d, &a[n..], a_scale, max_i32);
                     U8SimdVec::store_interleaved_4(vr, vg, vb, va, out_chunk);
                 });
