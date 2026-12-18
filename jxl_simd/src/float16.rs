@@ -326,4 +326,34 @@ mod tests {
         assert_eq!(f16::from_f32(v).to_bits(), 0x0001);
         assert_eq!(f16::from_f32(-v).to_bits(), 0x8001);
     }
+
+    #[test]
+    fn test_denormal_values() {
+        // A denormal f16 is mantissa * 2^-24.
+        for bits in 1u16..0x0400 {
+            let expected = bits as f32 * 2f32.powi(-24);
+            assert_eq!(f16::from_bits(bits).to_f32(), expected, "bits {bits:#06x}");
+            assert_eq!(f16::from_bits(bits | 0x8000).to_f32(), -expected);
+            assert_eq!(
+                f16::from_f32(expected).to_bits(),
+                bits,
+                "value {expected:e}"
+            );
+            assert_eq!(f16::from_f32(-expected).to_bits(), bits | 0x8000);
+        }
+        // Largest denormal and smallest normal.
+        assert_eq!(f16::from_bits(0x03FF).to_f32(), 1023.0 * 2f32.powi(-24));
+        assert_eq!(f16::from_bits(0x0400).to_f32(), 2f32.powi(-14));
+    }
+
+    #[test]
+    fn test_denormal_rounding() {
+        let ulp = 2f32.powi(-24);
+        // Ties to even.
+        assert_eq!(f16::from_f32(1.5 * ulp).to_bits(), 0x0002);
+        assert_eq!(f16::from_f32(2.5 * ulp).to_bits(), 0x0002);
+        assert_eq!(f16::from_f32(2.75 * ulp).to_bits(), 0x0003);
+        // Rounds up into the smallest normal.
+        assert_eq!(f16::from_f32(1023.75 * ulp).to_bits(), 0x0400);
+    }
 }
