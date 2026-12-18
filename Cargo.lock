@@ -864,6 +864,7 @@ name = "jxl_simd"
 version = "0.8.0"
 dependencies = [
  "arbtest",
+ "criterion 0.8.2",
  "paste",
 ]
 
