@@ -321,12 +321,33 @@ impl<'a> WeightedPredictorState<'a> {
         let cur_row = (pos.1 & 1) ^ 1;
         let prev_row = pos.1 & 1;
 
-        let pos_ne = (x + 1).min(xsize - 1);
-        let pos_nw = x.saturating_sub(1);
-
-        let err_n = &self.buffers[x][prev_row].pred_errors;
-        let err_ne = &self.buffers[pos_ne][prev_row].pred_errors;
-        let err_nw = &self.buffers[pos_nw][prev_row].pred_errors;
+        let (err_nw, err_n, err_ne, te_w_i32, te_nw_i32, te_n_i32, te_ne_i32) =
+            if x >= 1 && x + 1 < xsize {
+                let win = &self.buffers[x - 1..x + 3];
+                (
+                    win[0][prev_row].pred_errors,
+                    win[1][prev_row].pred_errors,
+                    win[2][prev_row].pred_errors,
+                    win[1][cur_row].error,
+                    win[1][prev_row].error,
+                    win[2][prev_row].error,
+                    win[3][prev_row].error,
+                )
+            } else {
+                let pos_ne = (x + 1).min(xsize - 1);
+                let pos_nw = x.saturating_sub(1);
+                (
+                    self.buffers[pos_nw][prev_row].pred_errors,
+                    self.buffers[x][prev_row].pred_errors,
+                    self.buffers[pos_ne][prev_row].pred_errors,
+                    // Note: this might access what's morally equivalent to position -1,
+                    // but that value is guaranteed to be 0.
+                    self.buffers[x][cur_row].error,
+                    self.buffers[pos_nw + 1][prev_row].error,
+                    self.buffers[x + 1][prev_row].error,
+                    self.buffers[pos_ne + 1][prev_row].error,
+                )
+            };
 
         let err0 = err_n[0].wrapping_add(err_ne[0]).wrapping_add(err_nw[0]);
         let err1 = err_n[1].wrapping_add(err_ne[1]).wrapping_add(err_nw[1]);
@@ -348,24 +369,21 @@ impl<'a> WeightedPredictorState<'a> {
         let w2 = (4 + ((self.w[2] as u32 * div2) >> shift2)) as u64;
         let w3 = (4 + ((self.w[3] as u32 * div3) >> shift3)) as u64;
 
-        // Note: this might access what's morally equivalent to position -1,
-        // but that value is guaranteed to be 0.
-        let te_w = self.buffers[x][cur_row].error as i64;
-        let te_n = self.buffers[x + 1][prev_row].error as i64;
-        let te_nw = self.buffers[pos_nw + 1][prev_row].error as i64;
-        let sum_wn = te_n + te_w;
-        let te_ne = self.buffers[pos_ne + 1][prev_row].error as i64;
+        let mut p = te_w_i32;
+        let mut p_abs = p.unsigned_abs();
+        for te in [te_n_i32, te_nw_i32, te_ne_i32] {
+            let a = te.unsigned_abs();
+            if a > p_abs {
+                p = te;
+                p_abs = a;
+            }
+        }
 
-        let mut p = te_w;
-        if te_n.abs() > p.abs() {
-            p = te_n;
-        }
-        if te_nw.abs() > p.abs() {
-            p = te_nw;
-        }
-        if te_ne.abs() > p.abs() {
-            p = te_ne;
-        }
+        let te_w = te_w_i32 as i64;
+        let te_n = te_n_i32 as i64;
+        let te_nw = te_nw_i32 as i64;
+        let sum_wn = te_n + te_w;
+        let te_ne = te_ne_i32 as i64;
 
         let n = add_bits(data.top);
         let w = add_bits(data.left);
@@ -405,7 +423,7 @@ impl<'a> WeightedPredictorState<'a> {
         }
         self.prediction = [p0, p1, p2, p3];
         self.pred = pred;
-        ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, p as i32)
+        ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, p)
     }
 
     #[inline(always)]
