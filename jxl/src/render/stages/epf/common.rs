@@ -43,7 +43,7 @@ pub(super) fn prepare_sad_mul_storage(x: usize, y: usize, sm: f32, bsm: f32) -> 
 }
 
 #[inline(always)]
-fn get_sigma_from_row<D: SimdDescriptor>(
+pub(super) fn get_sigma_from_row<D: SimdDescriptor>(
     d: D,
     x: usize,
     xpos_mod: usize,
