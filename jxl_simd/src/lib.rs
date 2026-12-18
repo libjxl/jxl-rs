@@ -2278,4 +2278,37 @@ mod test {
         assert_eq!(out, [i32::MIN.wrapping_abs(); 16]);
     }
     test_all_instruction_sets!(test_i32_abs_min);
+
+    fn test_round_store_clamping<D: SimdDescriptor>(d: D) {
+        let len = D::F32Vec::LEN;
+        // Negative clamping and values in 32768..=65535 (regression test against
+        // packusdw + packuswb wrap-to-0 bug on x86).
+        let inputs_u8: [f32; 16] = [
+            0.0, 1.0, 2.0, 3.0, 254.0, 255.0, -5.0, 300.0, 32767.0, 32768.0, 40000.0, 65535.0,
+            100000.0, 0.49, 0.51, 128.0,
+        ];
+        let expected_u8: [u8; 16] = [
+            0, 1, 2, 3, 254, 255, 0, 255, 255, 255, 255, 255, 255, 0, 1, 128,
+        ];
+        let mut out_u8 = [0u8; 16];
+        for offset in (0..16).step_by(len) {
+            D::F32Vec::load(d, &inputs_u8[offset..]).round_store_u8(&mut out_u8[offset..]);
+        }
+        assert_eq!(out_u8, expected_u8);
+
+        let inputs_u16: [f32; 16] = [
+            0.0, 1.0, 2.0, 3.0, 32767.0, 32768.0, 65534.0, 65535.0, -10.0, 70000.0, 100000.0,
+            1234.4, 1234.6, 50000.0, 50001.0, 65535.0,
+        ];
+        let expected_u16: [u16; 16] = [
+            0, 1, 2, 3, 32767, 32768, 65534, 65535, 0, 65535, 65535, 1234, 1235, 50000, 50001,
+            65535,
+        ];
+        let mut out_u16 = [0u16; 16];
+        for offset in (0..16).step_by(len) {
+            D::F32Vec::load(d, &inputs_u16[offset..]).round_store_u16(&mut out_u16[offset..]);
+        }
+        assert_eq!(out_u16, expected_u16);
+    }
+    test_all_instruction_sets!(test_round_store_clamping);
 }
