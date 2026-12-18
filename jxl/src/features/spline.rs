@@ -533,32 +533,58 @@ impl Dct32 {
     }
 }
 
+const X_BASE: [f32; 16] = [
+    0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+];
+
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn spline_local_intensity<D: SimdDescriptor>(
+    d: D,
+    x: usize,
+    vx_base: D::F32Vec,
+    center_x: D::F32Vec,
+    dy2: D::F32Vec,
+    half: D::F32Vec,
+    one_over_2s2: D::F32Vec,
+    neg_one_over_2s2: D::F32Vec,
+    inv_sigma: D::F32Vec,
+    sigma_over_4_times_intensity: D::F32Vec,
+) -> D::F32Vec {
+    let vx = D::F32Vec::splat(d, x as f32) + vx_base;
+    let dx = vx - center_x;
+    let sqd = dx.mul_add(dx, dy2);
+    let distance = sqd.sqrt();
+
+    let arg1 = distance.mul_add(half, one_over_2s2) * inv_sigma;
+    let arg2 = distance.mul_add(half, neg_one_over_2s2) * inv_sigma;
+    let one_dimensional_factor = fast_erff_simd(d, arg1) - fast_erff_simd(d, arg2);
+    sigma_over_4_times_intensity * one_dimensional_factor * one_dimensional_factor
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn draw_segment_inner<D: SimdDescriptor>(
     d: D,
     row: &mut [&mut [f32]],
-    row_pos: (usize, usize),
+    row_x0: usize,
+    vy: D::F32Vec,
+    vx_base: D::F32Vec,
+    half: D::F32Vec,
+    one_over_2s2: D::F32Vec,
+    neg_one_over_2s2: D::F32Vec,
     x_range: (usize, usize),
     segment: &SplineSegment,
 ) {
     let (x_start, x_end) = x_range;
-    let (row_x0, y) = row_pos;
     let len = D::F32Vec::LEN;
 
     let inv_sigma = D::F32Vec::splat(d, segment.inv_sigma);
-    let half = D::F32Vec::splat(d, 0.5);
-    let one_over_2s2 = D::F32Vec::splat(d, 0.353_553_38);
     let sigma_over_4_times_intensity = D::F32Vec::splat(d, segment.sigma_over_4_times_intensity);
     let center_x = D::F32Vec::splat(d, segment.center_x);
     let center_y = D::F32Vec::splat(d, segment.center_y);
-    let dy = D::F32Vec::splat(d, y as f32) - center_y;
+    let dy = vy - center_y;
     let dy2 = dy * dy;
-
-    let mut x_base_arr = [0.0f32; 16];
-    for (i, val) in x_base_arr.iter_mut().enumerate() {
-        *val = i as f32;
-    }
-    let vx_base = D::F32Vec::load(d, &x_base_arr);
 
     let start_offset = x_start - row_x0;
     let end_offset = x_end - row_x0;
@@ -573,66 +599,107 @@ fn draw_segment_inner<D: SimdDescriptor>(
     let cm1 = D::F32Vec::splat(d, segment.color[1]);
     let cm2 = D::F32Vec::splat(d, segment.color[2]);
 
-    let num_chunks = (end_offset - start_offset) / len;
     let mut x = x_start;
-    // chunks + remainder
-    for iter in 0..=num_chunks {
-        let vx = D::F32Vec::splat(d, x as f32) + vx_base;
-        let dx = vx - center_x;
-        let sqd = dx.mul_add(dx, dy2);
-        let distance = sqd.sqrt();
-
-        let arg1 = distance.mul_add(half, one_over_2s2) * inv_sigma;
-        let arg2 = distance.mul_add(half, D::F32Vec::splat(d, -0.353_553_38)) * inv_sigma;
-        let one_dimensional_factor = fast_erff_simd(d, arg1) - fast_erff_simd(d, arg2);
-        let local_intensity =
-            sigma_over_4_times_intensity * one_dimensional_factor * one_dimensional_factor;
-
-        if iter < num_chunks {
-            let mul_accum = |cm: D::F32Vec, data: &mut [f32]| {
-                cm.mul_add(local_intensity, D::F32Vec::load(d, data))
-                    .store(data)
-            };
-            mul_accum(cm0, it0.next().unwrap());
-            mul_accum(cm1, it1.next().unwrap());
-            mul_accum(cm2, it2.next().unwrap());
-        } else {
-            let mul_accum = |cm: D::F32Vec, data: &mut [f32]| {
-                let mut full_data = [0.0; 16];
-                full_data[..data.len()].copy_from_slice(data);
-                cm.mul_add(local_intensity, D::F32Vec::load(d, &full_data))
-                    .store(&mut full_data);
-                data.copy_from_slice(&full_data[..data.len()]);
-            };
-            mul_accum(cm0, it0.into_remainder());
-            mul_accum(cm1, it1.into_remainder());
-            mul_accum(cm2, it2.into_remainder());
-            break;
-        }
-
+    for ((c0, c1), c2) in (&mut it0).zip(&mut it1).zip(&mut it2) {
+        let local_intensity = spline_local_intensity(
+            d,
+            x,
+            vx_base,
+            center_x,
+            dy2,
+            half,
+            one_over_2s2,
+            neg_one_over_2s2,
+            inv_sigma,
+            sigma_over_4_times_intensity,
+        );
+        cm0.mul_add(local_intensity, D::F32Vec::load(d, c0))
+            .store(c0);
+        cm1.mul_add(local_intensity, D::F32Vec::load(d, c1))
+            .store(c1);
+        cm2.mul_add(local_intensity, D::F32Vec::load(d, c2))
+            .store(c2);
         x += len;
+    }
+
+    let rem0 = it0.into_remainder();
+    if !rem0.is_empty() {
+        let local_intensity = spline_local_intensity(
+            d,
+            x,
+            vx_base,
+            center_x,
+            dy2,
+            half,
+            one_over_2s2,
+            neg_one_over_2s2,
+            inv_sigma,
+            sigma_over_4_times_intensity,
+        );
+        #[inline(always)]
+        fn mul_add_rem<D: SimdDescriptor>(
+            d: D,
+            cm: D::F32Vec,
+            local_intensity: D::F32Vec,
+            rem: &mut [f32],
+        ) {
+            let mut buf = [0.0f32; 16];
+            for (b, &r) in buf.iter_mut().zip(rem.iter()) {
+                *b = r;
+            }
+            cm.mul_add(local_intensity, D::F32Vec::load(d, &buf))
+                .store(&mut buf);
+            for (r, &b) in rem.iter_mut().zip(buf.iter()) {
+                *r = b;
+            }
+        }
+        mul_add_rem(d, cm0, local_intensity, rem0);
+        mul_add_rem(d, cm1, local_intensity, it1.into_remainder());
+        mul_add_rem(d, cm2, local_intensity, it2.into_remainder());
     }
 }
 
 simd_function!(
-    draw_segment_dispatch,
+    draw_segments_dispatch,
     d: D,
-    fn draw_segment_simd(
+    fn draw_segments_simd(
         row: &mut [&mut [f32]],
         row_pos: (usize, usize),
         xsize: usize,
-        segment: &SplineSegment,
+        segments: &[SplineSegment],
+        segment_indices: &[usize],
     ) {
         let (x0, y) = row_pos;
         let x1 = x0 + xsize;
-        let clamped_x0 = x0.max((segment.center_x - segment.maximum_distance).round() as usize);
-        let clamped_x1 = x1.min((segment.center_x + segment.maximum_distance).round() as usize + 1);
+        let vy = D::F32Vec::splat(d, y as f32);
+        let vx_base = D::F32Vec::load(d, &X_BASE);
+        let half = D::F32Vec::splat(d, 0.5);
+        let one_over_2s2 = D::F32Vec::splat(d, 0.353_553_38);
+        let neg_one_over_2s2 = D::F32Vec::splat(d, -0.353_553_38);
 
-        if clamped_x1 <= clamped_x0 {
-            return;
+        for &segment_index in segment_indices {
+            let segment = &segments[segment_index];
+            let clamped_x0 = x0.max((segment.center_x - segment.maximum_distance).round() as usize);
+            let clamped_x1 =
+                x1.min((segment.center_x + segment.maximum_distance).round() as usize + 1);
+
+            if clamped_x1 <= clamped_x0 {
+                continue;
+            }
+
+            draw_segment_inner(
+                d,
+                row,
+                x0,
+                vy,
+                vx_base,
+                half,
+                one_over_2s2,
+                neg_one_over_2s2,
+                (clamped_x0, clamped_x1),
+                segment,
+            );
         }
-
-        draw_segment_inner(d, row, (x0, y), (clamped_x0, clamped_x1), segment);
     }
 );
 
@@ -657,14 +724,15 @@ impl Splines {
         }
     }
     pub fn draw_segments(&self, row: &mut [&mut [f32]], row_pos: (usize, usize), xsize: usize) {
-        let first_segment_index_pos = self.segment_y_start[row_pos.1];
-        let last_segment_index_pos = self.segment_y_start[row_pos.1 + 1];
-        for segment_index_pos in first_segment_index_pos..last_segment_index_pos {
-            draw_segment_dispatch(
+        let first_segment_index_pos = self.segment_y_start[row_pos.1] as usize;
+        let last_segment_index_pos = self.segment_y_start[row_pos.1 + 1] as usize;
+        if first_segment_index_pos < last_segment_index_pos {
+            draw_segments_dispatch(
                 row,
                 row_pos,
                 xsize,
-                &self.segments[self.segment_indices[segment_index_pos as usize]],
+                &self.segments,
+                &self.segment_indices[first_segment_index_pos..last_segment_index_pos],
             );
         }
     }
