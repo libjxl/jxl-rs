@@ -128,25 +128,22 @@ fn shuffle_w2(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+// Uses uniform `len.div_ceil(4)` column stride to match `libjxl`'s `Unshuffle` loop
+// (which diverges from ISO/IEC 18181-1 Clause E.4.5's ragged-row transpose when
+// `len >= 5` and `len % 4` is 1 or 2).
 fn shuffle_w4(bytes: &[u8]) -> Result<Vec<u8>> {
     let len = bytes.len();
     let mut out = Vec::new_with_capacity(len)?;
-
-    let step = len / 4;
-    let wide_count = len % 4;
-    for idx in 0..step {
-        let mut base = idx;
-        for _ in 0..wide_count {
-            out.push(bytes[base]);
-            base += step + 1;
+    let height = len.div_ceil(4);
+    let mut s = 0;
+    let mut j = 0;
+    for _ in 0..len {
+        out.push(bytes[j]);
+        j += height;
+        if j >= len {
+            s += 1;
+            j = s;
         }
-        for _ in wide_count..4 {
-            out.push(bytes[base]);
-            base += step;
-        }
-    }
-    for idx in 1..=wide_count {
-        out.push(bytes[(step + 1) * idx - 1]);
     }
     Ok(out)
 }
@@ -258,4 +255,23 @@ pub(super) fn read_single_command(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shuffle_w4;
+
+    #[test]
+    fn shuffle_w4_unaligned_lengths() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (&[10, 20, 30, 40, 50], &[10, 30, 50, 20, 40]),
+            (&[0, 1, 2, 3, 4, 5], &[0, 2, 4, 1, 3, 5]),
+            (&[0, 1, 2, 3, 4, 5, 6], &[0, 2, 4, 6, 1, 3, 5]),
+            (&[0, 1, 2, 3, 4, 5, 6, 7], &[0, 2, 4, 6, 1, 3, 5, 7]),
+            (&[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0, 3, 6, 1, 4, 7, 2, 5, 8]),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(shuffle_w4(input).unwrap(), *expected);
+        }
+    }
 }
