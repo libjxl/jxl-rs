@@ -82,6 +82,7 @@ fn upsample_2rows_per_step<D: jxl_simd::SimdDescriptor, const N: usize>(
         xsize,
         input_rows.view::<1, 5, 2>(),
         output_rows.view::<1, N, N>(),
+        #[inline(always)]
         |_x, inv, outv| {
             // Prevent LICM from hoisting 100 weight broadcasts out of the x loop
             // and spilling them to a multi-kilobyte stack frame when N == 2.
@@ -184,7 +185,11 @@ simd_function!(
             xsize,
             input_rows.view::<1, 5, 2>(),
             output_rows.view::<1, 8, 8>(),
+            #[inline(always)]
             |_x, inv, outv| {
+                // Prevent LICM from hoisting weight broadcasts out of the x loop
+                // and spilling them to a multi-kilobyte stack frame.
+                let kernels = std::hint::black_box(kernels);
                 let first = inv.load::<_, 0>(d, -2, -2);
                 let mut minval = first;
                 let mut maxval = first;
