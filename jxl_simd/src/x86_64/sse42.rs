@@ -611,24 +611,92 @@ impl F32SimdVec for F32VecSse42 {
 
     #[inline(always)]
     fn load_f16_bits(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // TODO: use SIMD bit manipulation instead of scalar loop (see wasm32/simd128.rs)
-        let mut result = [0.0f32; 4];
-        for i in 0..4 {
-            result[i] = crate::f16::from_bits(mem[i]).to_f32();
+        #[target_feature(enable = "sse4.2")]
+        #[inline]
+        fn load_f16_bits_impl(d: Sse42Descriptor, mem: &[u16]) -> F32VecSse42 {
+            assert!(mem.len() >= F32VecSse42::LEN);
+            // SAFETY: we checked mem.len() >= 4 (8 bytes), and _mm_loadl_epi64 allows unaligned loads.
+            let raw = unsafe { _mm_loadl_epi64(mem.as_ptr().cast()) };
+            let h = _mm_cvtepu16_epi32(raw);
+
+            let sign = _mm_slli_epi32::<16>(_mm_and_si128(h, _mm_set1_epi32(0x8000)));
+            let abs_h = _mm_and_si128(h, _mm_set1_epi32(0x7FFF));
+            let bias_diff = _mm_set1_epi32(112 << 23);
+
+            // Normal: ((abs_h << 13) + (112 << 23)).
+            let normal = _mm_add_epi32(_mm_slli_epi32::<13>(abs_h), bias_diff);
+            // Subnormal or zero (abs_h < 0x0400): float(abs_h) * 2^-24.
+            let subnorm = _mm_castps_si128(_mm_mul_ps(
+                _mm_cvtepi32_ps(abs_h),
+                _mm_set1_ps(f32::from_bits(0x3380_0000)),
+            ));
+            // Inf or NaN (abs_h > 0x7BFF): add another (112 << 23) so exp 0x1F + 224 = 0xFF.
+            let infnan = _mm_add_epi32(normal, bias_diff);
+
+            let is_subnorm = _mm_cmplt_epi32(abs_h, _mm_set1_epi32(0x0400));
+            let is_infnan = _mm_cmpgt_epi32(abs_h, _mm_set1_epi32(0x7BFF));
+
+            let res = _mm_blendv_epi8(normal, subnorm, is_subnorm);
+            let res = _mm_blendv_epi8(res, infnan, is_infnan);
+            F32VecSse42(_mm_castsi128_ps(_mm_or_si128(sign, res)), d)
         }
-        Self::load(d, &result)
+        // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
+        unsafe { load_f16_bits_impl(d, mem) }
     }
 
     #[inline(always)]
     fn store_f16_bits(self, dest: &mut [u16]) {
-        assert!(dest.len() >= Self::LEN);
-        // TODO: use SIMD bit manipulation instead of scalar loop (see wasm32/simd128.rs)
-        let mut tmp = [0.0f32; 4];
-        self.store(&mut tmp);
-        for i in 0..4 {
-            dest[i] = crate::f16::from_f32(tmp[i]).to_bits();
+        #[target_feature(enable = "sse4.2")]
+        #[inline]
+        fn store_f16_bits_impl(v: __m128, dest: &mut [u16]) {
+            assert!(dest.len() >= F32VecSse42::LEN);
+            let bits = _mm_castps_si128(v);
+            let abs = _mm_and_si128(bits, _mm_set1_epi32(0x7FFF_FFFF));
+            let sign = _mm_and_si128(_mm_srli_epi32::<16>(bits), _mm_set1_epi32(0x8000));
+
+            // Normal path: round to nearest even, rebias exponent, clamp overflow to Inf (0x7C00).
+            let abs_shifted = _mm_srli_epi32::<13>(abs);
+            let lsb = _mm_and_si128(abs_shifted, _mm_set1_epi32(1));
+            let rounded = _mm_add_epi32(abs, _mm_add_epi32(lsb, _mm_set1_epi32(0x0FFF)));
+            let normal = _mm_min_epi32(
+                _mm_sub_epi32(_mm_srli_epi32::<13>(rounded), _mm_set1_epi32(112 << 10)),
+                _mm_set1_epi32(0x7C00),
+            );
+
+            // Subnormal path (|x| < 2^-14): adding 2^-1 (ULP = 2^-24) rounds ties-to-even directly
+            // into the low 10 bits (and carries 0x03FF -> 0x0400 for 2^-14 - eps).
+            let magic = _mm_set1_epi32(126 << 23);
+            let subnorm = _mm_sub_epi32(
+                _mm_castps_si128(_mm_add_ps(_mm_castsi128_ps(abs), _mm_castsi128_ps(magic))),
+                magic,
+            );
+
+            // Inf/NaN path: preserve top 10 payload bits and ensure NaNs with payload only in
+            // bits 0..12 stay NaN (quiet bit 0x0200).
+            let is_nan = _mm_cmpgt_epi32(abs, _mm_set1_epi32(0x7F80_0000));
+            let infnan = _mm_or_si128(
+                _mm_or_si128(
+                    _mm_set1_epi32(0x7C00),
+                    _mm_and_si128(abs_shifted, _mm_set1_epi32(0x03FF)),
+                ),
+                _mm_and_si128(is_nan, _mm_set1_epi32(0x0200)),
+            );
+
+            let is_subnorm = _mm_cmplt_epi32(abs, _mm_set1_epi32(0x3880_0000));
+            let is_infnan = _mm_cmpgt_epi32(abs, _mm_set1_epi32(0x7F7F_FFFF));
+            let res = _mm_blendv_epi8(normal, subnorm, is_subnorm);
+            let res = _mm_blendv_epi8(res, infnan, is_infnan);
+            let h = _mm_or_si128(sign, res);
+
+            let pack_shuf = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1);
+            let packed = _mm_shuffle_epi8(h, pack_shuf);
+            // SAFETY: we checked dest.len() >= 4 (8 bytes), and _mm_storel_epi64 allows unaligned stores.
+            unsafe {
+                _mm_storel_epi64(dest.as_mut_ptr().cast(), packed);
+            }
         }
+        // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
+        unsafe { store_f16_bits_impl(self.0, dest) }
     }
 
     #[inline(always)]
@@ -829,9 +897,9 @@ impl I32SimdVec for I32VecSse42 {
     fn_sse42!(this: I32VecSse42, fn mul_wide_take_high(rhs: I32VecSse42) -> I32VecSse42 {
         let l = _mm_mul_epi32(this.0, rhs.0);
         let h = _mm_mul_epi32(_mm_srli_epi64::<32>(this.0), _mm_srli_epi64::<32>(rhs.0));
-        let p0 = _mm_unpacklo_epi32(l, h);
-        let p1 = _mm_unpackhi_epi32(l, h);
-        I32VecSse42(_mm_unpackhi_epi64(p0, p1), this.1)
+        // l = [l0_lo, l0_hi, l2_lo, l2_hi], h = [h1_lo, h1_hi, h3_lo, h3_hi]
+        // pshufd::<0xF5>(l) = [l0_hi, l0_hi, l2_hi, l2_hi]; blend odd 32-bit lanes from h.
+        I32VecSse42(_mm_blend_epi16::<0xCC>(_mm_shuffle_epi32::<0xF5>(l), h), this.1)
     });
 
     #[inline(always)]
