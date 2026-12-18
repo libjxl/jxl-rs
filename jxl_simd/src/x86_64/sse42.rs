@@ -792,6 +792,14 @@ impl I32SimdVec for I32VecSse42 {
             this.1)
     });
 
+    fn_sse42!(this: I32VecSse42, fn min(rhs: I32VecSse42) -> I32VecSse42 {
+        I32VecSse42(_mm_min_epi32(this.0, rhs.0), this.1)
+    });
+
+    fn_sse42!(this: I32VecSse42, fn max(rhs: I32VecSse42) -> I32VecSse42 {
+        I32VecSse42(_mm_max_epi32(this.0, rhs.0), this.1)
+    });
+
     fn_sse42!(this: I32VecSse42, fn gt(rhs: I32VecSse42) -> MaskSse42 {
         MaskSse42(
             _mm_castsi128_ps(_mm_cmpgt_epi32(this.0, rhs.0)),
@@ -1012,6 +1020,14 @@ impl I16SimdVec for I16VecSse42 {
 
     fn_sse42!(this: I16VecSse42, fn abs() -> I16VecSse42 {
         I16VecSse42(_mm_abs_epi16(this.0), this.1)
+    });
+
+    fn_sse42!(this: I16VecSse42, fn min(rhs: I16VecSse42) -> I16VecSse42 {
+        I16VecSse42(_mm_min_epi16(this.0, rhs.0), this.1)
+    });
+
+    fn_sse42!(this: I16VecSse42, fn max(rhs: I16VecSse42) -> I16VecSse42 {
+        I16VecSse42(_mm_max_epi16(this.0, rhs.0), this.1)
     });
 
     fn_sse42!(this: I16VecSse42, fn gt(rhs: I16VecSse42) -> Mask16Sse42 {

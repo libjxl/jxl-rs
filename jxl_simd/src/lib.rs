@@ -284,6 +284,10 @@ pub trait I32SimdVec:
 
     fn abs(self) -> Self;
 
+    fn min(self, other: Self) -> Self;
+
+    fn max(self, other: Self) -> Self;
+
     fn as_f32(self) -> <<Self as I32SimdVec>::Descriptor as SimdDescriptor>::F32Vec;
 
     fn bitcast_to_f32(self) -> <<Self as I32SimdVec>::Descriptor as SimdDescriptor>::F32Vec;
@@ -382,6 +386,10 @@ pub trait I16SimdVec:
     fn transpose_square(d: Self::Descriptor, data: &mut [Self::UnderlyingArray], stride: usize);
 
     fn abs(self) -> Self;
+
+    fn min(self, other: Self) -> Self;
+
+    fn max(self, other: Self) -> Self;
 
     fn shl<const AMOUNT_U: u32, const AMOUNT_I: i32>(self) -> Self;
 
@@ -2238,4 +2246,145 @@ mod test {
         }
     }
     test_all_instruction_sets!(test_i16_store_interleaved_4);
+    fn test_i32_min_max<D: SimdDescriptor>(d: D) {
+        let len = D::I32Vec::LEN;
+        let edge_a = [
+            i32::MIN,
+            i32::MIN + 1,
+            -1000,
+            -1,
+            0,
+            1,
+            1000,
+            i32::MAX,
+            -42,
+            42,
+            i32::MAX,
+            i32::MIN,
+            -32768,
+            32767,
+            123456,
+            -123456,
+        ];
+        let edge_b = [
+            i32::MAX,
+            i32::MIN,
+            -1001,
+            1,
+            0,
+            -1,
+            999,
+            i32::MAX - 1,
+            -42,
+            -42,
+            i32::MIN,
+            i32::MIN,
+            32767,
+            -32768,
+            -123456,
+            123456,
+        ];
+        for offset in (0..edge_a.len()).step_by(len) {
+            let a = &edge_a[offset..offset + len];
+            let b = &edge_b[offset..offset + len];
+            let va = D::I32Vec::load(d, a);
+            let vb = D::I32Vec::load(d, b);
+            let mut out_min = vec![0i32; len];
+            let mut out_max = vec![0i32; len];
+            va.min(vb).store(&mut out_min);
+            va.max(vb).store(&mut out_max);
+            for i in 0..len {
+                assert_eq!(out_min[i], a[i].min(b[i]), "i32 min mismatch at {i}");
+                assert_eq!(out_max[i], a[i].max(b[i]), "i32 max mismatch at {i}");
+            }
+        }
+    }
+    test_all_instruction_sets!(test_i32_min_max);
+
+    fn test_i16_min_max<D: SimdDescriptor>(d: D) {
+        let len = D::I16Vec::LEN;
+        let edge_a = [
+            i16::MIN,
+            i16::MIN + 1,
+            -256,
+            -1,
+            0,
+            1,
+            255,
+            256,
+            i16::MAX,
+            -42,
+            42,
+            i16::MAX,
+            i16::MIN,
+            -1000,
+            1000,
+            127,
+            i16::MIN,
+            i16::MAX,
+            -1,
+            0,
+            1,
+            255,
+            300,
+            -300,
+            1234,
+            -1234,
+            0,
+            0,
+            i16::MAX - 1,
+            i16::MIN + 1,
+            7,
+            -7,
+        ];
+        let edge_b = [
+            i16::MAX,
+            i16::MIN,
+            0,
+            0,
+            0,
+            255,
+            255,
+            255,
+            i16::MAX - 1,
+            -42,
+            -42,
+            i16::MIN,
+            i16::MIN,
+            1000,
+            -1000,
+            -128,
+            0,
+            255,
+            0,
+            255,
+            0,
+            255,
+            255,
+            0,
+            -1234,
+            1234,
+            1,
+            -1,
+            i16::MAX,
+            i16::MIN,
+            -7,
+            7,
+        ];
+        for offset in (0..edge_a.len()).step_by(len) {
+            let a = &edge_a[offset..offset + len];
+            let b = &edge_b[offset..offset + len];
+            let va = D::I16Vec::load(d, a);
+            let vb = D::I16Vec::load(d, b);
+            let mut out_min = vec![0i16; len];
+            let mut out_max = vec![0i16; len];
+            va.min(vb).store(&mut out_min);
+            va.max(vb).store(&mut out_max);
+            for i in 0..len {
+                assert_eq!(out_min[i], a[i].min(b[i]), "i16 min mismatch at {i}");
+                assert_eq!(out_max[i], a[i].max(b[i]), "i16 max mismatch at {i}");
+            }
+        }
+    }
+    test_all_instruction_sets!(test_i16_min_max);
 }

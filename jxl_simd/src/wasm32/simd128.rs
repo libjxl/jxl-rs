@@ -648,6 +648,16 @@ impl I32SimdVec for I32VecSimd128 {
     }
 
     #[inline(always)]
+    fn min(self, other: I32VecSimd128) -> I32VecSimd128 {
+        I32VecSimd128(i32x4_min(self.0, other.0), self.1)
+    }
+
+    #[inline(always)]
+    fn max(self, other: I32VecSimd128) -> I32VecSimd128 {
+        I32VecSimd128(i32x4_max(self.0, other.0), self.1)
+    }
+
+    #[inline(always)]
     fn as_f32(self) -> F32VecSimd128 {
         F32VecSimd128(f32x4_convert_i32x4(self.0), self.1)
     }
@@ -879,6 +889,16 @@ impl I16SimdVec for I16VecSimd128 {
     #[inline(always)]
     fn abs(self) -> Self {
         Self(i16x8_abs(self.0), self.1)
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Self(i16x8_min(self.0, other.0), self.1)
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Self(i16x8_max(self.0, other.0), self.1)
     }
 
     #[inline(always)]

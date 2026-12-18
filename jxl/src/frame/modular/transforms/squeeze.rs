@@ -168,13 +168,13 @@ fn smooth_tendency_impl_i16<D: SimdDescriptor>(
         );
 
     let limit = D::I16Vec::splat(d, 16383);
-    let safe_abs_a_b = abs_a_b.gt(limit).if_then_else_i16(limit, abs_a_b);
+    let safe_abs_a_b = abs_a_b.min(limit);
     let abs_a_b_2_add_x = shl!(safe_abs_a_b, 1) + (x & D::I16Vec::splat(d, 1));
     let x = x
         .gt(abs_a_b_2_add_x)
         .if_then_else_i16(shl!(safe_abs_a_b, 1) + D::I16Vec::splat(d, 1), x);
 
-    let safe_abs_b_c = abs_b_c.gt(limit).if_then_else_i16(limit, abs_b_c);
+    let safe_abs_b_c = abs_b_c.min(limit);
     let abs_b_c_2 = shl!(safe_abs_b_c, 1);
     let x = (x + (x & D::I16Vec::splat(d, 1)))
         .gt(abs_b_c_2)

@@ -264,6 +264,16 @@ impl I32SimdVec for Wrapping<i32> {
     }
 
     #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Wrapping(self.0.min(other.0))
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Wrapping(self.0.max(other.0))
+    }
+
+    #[inline(always)]
     fn as_f32(self) -> f32 {
         self.0 as f32
     }
@@ -354,6 +364,16 @@ impl I16SimdVec for Wrapping<i16> {
     #[inline(always)]
     fn abs(self) -> Self {
         Wrapping(self.0.wrapping_abs())
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Wrapping(self.0.min(other.0))
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Wrapping(self.0.max(other.0))
     }
 
     #[inline(always)]

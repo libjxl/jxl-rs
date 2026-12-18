@@ -855,6 +855,14 @@ impl I32SimdVec for I32VecAvx {
             this.1)
     });
 
+    fn_avx!(this: I32VecAvx, fn min(other: I32VecAvx) -> I32VecAvx {
+        I32VecAvx(_mm256_min_epi32(this.0, other.0), this.1)
+    });
+
+    fn_avx!(this: I32VecAvx, fn max(other: I32VecAvx) -> I32VecAvx {
+        I32VecAvx(_mm256_max_epi32(this.0, other.0), this.1)
+    });
+
     fn_avx!(this: I32VecAvx, fn gt(rhs: I32VecAvx) -> MaskAvx {
         MaskAvx(
             _mm256_castsi256_ps(_mm256_cmpgt_epi32(this.0, rhs.0)),
@@ -1103,6 +1111,14 @@ impl I16SimdVec for I16VecAvx {
 
     fn_avx!(this: I16VecAvx, fn abs() -> I16VecAvx {
         I16VecAvx(_mm256_abs_epi16(this.0), this.1)
+    });
+
+    fn_avx!(this: I16VecAvx, fn min(other: I16VecAvx) -> I16VecAvx {
+        I16VecAvx(_mm256_min_epi16(this.0, other.0), this.1)
+    });
+
+    fn_avx!(this: I16VecAvx, fn max(other: I16VecAvx) -> I16VecAvx {
+        I16VecAvx(_mm256_max_epi16(this.0, other.0), this.1)
     });
 
     fn_avx!(this: I16VecAvx, fn gt(rhs: I16VecAvx) -> Mask16Avx {
