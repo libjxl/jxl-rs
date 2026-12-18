@@ -163,24 +163,22 @@ impl F32SimdVec for F32VecSse42 {
             // out1 = [b1, c1, a2, b2]
             // out2 = [c2, a3, b3, c3]
 
-            // Intermediate interleavings of input pairs
-            let p_ab_lo = _mm_unpacklo_ps(a, b); // [a0, b0, a1, b1]
-            let p_ab_hi = _mm_unpackhi_ps(a, b); // [a2, b2, a3, b3]
-
-            let p_ca_lo = _mm_unpacklo_ps(c, a); // [c0, a0, c1, a1]
-            let p_ca_hi = _mm_unpackhi_ps(c, a); // [c2, a2, c3, a3]
-
-            let p_bc_hi = _mm_unpackhi_ps(b, c); // [b2, c2, b3, c3]
-
-            // Construct out0 = [a0, b0, c0, a1]
-            let out0 = _mm_shuffle_ps::<0xC4>(p_ab_lo, p_ca_lo);
-
-            // Construct out1 = [b1, c1, a2, b2]
-            let out1_tmp1 = _mm_shuffle_ps::<0xAF>(p_ab_lo, p_ca_lo); // [b1, b1, c1, c1]
-            let out1 = _mm_shuffle_ps::<0x48>(out1_tmp1, p_ab_hi);
-
-            // Construct out2 = [c2, a3, b3, c3]
-            let out2 = _mm_shuffle_ps::<0xEC>(p_ca_hi, p_bc_hi);
+            // Construct interleaved outputs in depth 2 using 6 shufps + 3 blendps (zero constants):
+            // out0 = [a0, b0, c0, a1]
+            // out1 = [b1, c1, a2, b2]
+            // out2 = [c2, a3, b3, c3]
+            let out0 = _mm_blend_ps::<0x0A>(
+                _mm_shuffle_ps::<0x00>(a, c), // [a0, a0, c0, c0]
+                _mm_shuffle_ps::<0x50>(b, a), // [b0, b0, a1, a1]
+            );
+            let out1 = _mm_blend_ps::<0x0A>(
+                _mm_shuffle_ps::<0xA5>(b, a), // [b1, b1, a2, a2]
+                _mm_shuffle_ps::<0xA5>(c, b), // [c1, c1, b2, b2]
+            );
+            let out2 = _mm_blend_ps::<0x0A>(
+                _mm_shuffle_ps::<0xFA>(c, b), // [c2, c2, b3, b3]
+                _mm_shuffle_ps::<0xFF>(a, c), // [a3, a3, c3, c3]
+            );
 
             // Store the results
             // SAFETY: `dest` has enough space.
@@ -556,13 +554,11 @@ impl F32SimdVec for F32VecSse42 {
         #[inline]
         fn round_store_u8_impl(v: __m128, dest: &mut [u8]) {
             assert!(dest.len() >= F32VecSse42::LEN);
-            // Round to nearest integer
-            let rounded = _mm_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
-            // Convert to i32
-            let i32s = _mm_cvtps_epi32(rounded);
-            // Pack i32 -> u16 -> u8 (use same vector twice, take lower half each time)
-            let u16s = _mm_packus_epi32(i32s, i32s);
-            let u8s = _mm_packus_epi16(u16s, u16s);
+            // Convert to i32 using default MXCSR round-to-nearest-even.
+            let i32s = _mm_cvtps_epi32(v);
+            // Pack signed i32 -> signed i16 -> unsigned u8 (saturates full i32 range to [0, 255]).
+            let i16s = _mm_packs_epi32(i32s, i32s);
+            let u8s = _mm_packus_epi16(i16s, i16s);
             // Store lower 4 bytes
             let val = _mm_cvtsi128_si32(u8s);
             let bytes = val.to_ne_bytes();
@@ -585,10 +581,8 @@ impl F32SimdVec for F32VecSse42 {
         #[inline]
         fn round_store_u16_impl(v: __m128, dest: &mut [u16]) {
             assert!(dest.len() >= F32VecSse42::LEN);
-            // Round to nearest integer
-            let rounded = _mm_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
-            // Convert to i32
-            let i32s = _mm_cvtps_epi32(rounded);
+            // Convert to i32 using default MXCSR round-to-nearest-even.
+            let i32s = _mm_cvtps_epi32(v);
             // Pack i32 -> u16 (use same vector twice, take lower half)
             let u16s = _mm_packus_epi32(i32s, i32s);
             // Store lower 8 bytes (4 u16s)

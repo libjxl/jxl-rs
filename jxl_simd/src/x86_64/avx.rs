@@ -249,32 +249,28 @@ impl F32SimdVec for F32VecAvx {
         fn store_interleaved_3_impl(a: __m256, b: __m256, c: __m256, dest: &mut [f32]) {
             assert!(dest.len() >= 3 * F32VecAvx::LEN);
 
-            let idx_a0 = _mm256_setr_epi32(0, 0, 0, 1, 0, 0, 2, 0);
-            let idx_b0 = _mm256_setr_epi32(0, 0, 0, 0, 1, 0, 0, 2);
-            let idx_c0 = _mm256_setr_epi32(0, 0, 0, 0, 0, 1, 0, 0);
+            // In-lane 3-way interleave using 0 constants (6 shufps + 3 blendps),
+            // followed by 3 cross-lane permutes to assemble linear order.
+            // Each 128-bit lane of a, b, c has [0, 1, 2, 3] (lo) and [4, 5, 6, 7] (hi).
+            // v0 = [a0, b0, c0, a1 | a4, b4, c4, a5]
+            let v0 = _mm256_blend_ps::<0xAA>(
+                _mm256_shuffle_ps::<0x00>(a, c),
+                _mm256_shuffle_ps::<0x50>(b, a),
+            );
+            // v1 = [b1, c1, a2, b2 | b5, c5, a6, b6]
+            let v1 = _mm256_blend_ps::<0xAA>(
+                _mm256_shuffle_ps::<0xA5>(b, a),
+                _mm256_shuffle_ps::<0xA5>(c, b),
+            );
+            // v2 = [c2, a3, b3, c3 | c6, a7, b7, c7]
+            let v2 = _mm256_blend_ps::<0xAA>(
+                _mm256_shuffle_ps::<0xFA>(c, b),
+                _mm256_shuffle_ps::<0xFF>(a, c),
+            );
 
-            let two = _mm256_set1_epi32(2);
-            let three = _mm256_set1_epi32(3);
-            let five = _mm256_set1_epi32(5);
-            let six = _mm256_set1_epi32(6);
-
-            let a0 = _mm256_permutevar8x32_ps(a, idx_a0);
-            let b0 = _mm256_permutevar8x32_ps(b, idx_b0);
-            let c0 = _mm256_permutevar8x32_ps(c, idx_c0);
-            let out0 = _mm256_blend_ps::<0b10010010>(a0, b0);
-            let out0 = _mm256_blend_ps::<0b00100100>(out0, c0);
-
-            let a1 = _mm256_permutevar8x32_ps(a, _mm256_add_epi32(idx_b0, three));
-            let b1 = _mm256_permutevar8x32_ps(b, _mm256_add_epi32(idx_c0, three));
-            let c1 = _mm256_permutevar8x32_ps(c, _mm256_add_epi32(idx_a0, two));
-            let out1 = _mm256_blend_ps::<0b00100100>(a1, b1);
-            let out1 = _mm256_blend_ps::<0b01001001>(out1, c1);
-
-            let a2 = _mm256_permutevar8x32_ps(a, _mm256_add_epi32(idx_c0, six));
-            let b2 = _mm256_permutevar8x32_ps(b, _mm256_add_epi32(idx_a0, five));
-            let c2 = _mm256_permutevar8x32_ps(c, _mm256_add_epi32(idx_b0, five));
-            let out2 = _mm256_blend_ps::<0b01001001>(a2, b2);
-            let out2 = _mm256_blend_ps::<0b10010010>(out2, c2);
+            let out0 = _mm256_permute2f128_ps::<0x20>(v0, v1);
+            let out1 = _mm256_permute2f128_ps::<0x30>(v2, v0);
+            let out2 = _mm256_permute2f128_ps::<0x31>(v1, v2);
 
             // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm256_storeu_ps supports unaligned stores.
             unsafe {
@@ -614,17 +610,15 @@ impl F32SimdVec for F32VecAvx {
         #[inline]
         fn round_store_u8_impl(v: __m256, dest: &mut [u8]) {
             assert!(dest.len() >= F32VecAvx::LEN);
-            // Round to nearest integer
-            let rounded = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
-            // Convert to i32
-            let i32s = _mm256_cvtps_epi32(rounded);
-            // Extract 128-bit halves and pack
+            // Convert to i32 using MXCSR default rounding mode (round-to-nearest-even).
+            let i32s = _mm256_cvtps_epi32(v);
+            // Extract 128-bit halves and pack via signed i16 saturation (avoids packusdw
+            // clamping > 32767 into negative i16 before packuswb, and avoids extra stdarch clamps).
             let lo = _mm256_castsi256_si128(i32s);
             let hi = _mm256_extracti128_si256::<1>(i32s);
-            // Pack 4+4 i32s to 8 u16s
-            let u16s = _mm_packus_epi32(lo, hi);
-            // Pack 8 u16s to 8 u8s (use same vector twice, take lower half)
-            let u8s = _mm_packus_epi16(u16s, u16s);
+            let i16s = _mm_packs_epi32(lo, hi);
+            // Pack 8 i16s to 8 u8s with unsigned saturation to [0, 255].
+            let u8s = _mm_packus_epi16(i16s, i16s);
             // Store lower 8 bytes
             let val = _mm_cvtsi128_si64(u8s);
             let bytes = val.to_ne_bytes();
@@ -647,10 +641,8 @@ impl F32SimdVec for F32VecAvx {
         #[inline]
         fn round_store_u16_impl(v: __m256, dest: &mut [u16]) {
             assert!(dest.len() >= F32VecAvx::LEN);
-            // Round to nearest integer
-            let rounded = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
-            // Convert to i32
-            let i32s = _mm256_cvtps_epi32(rounded);
+            // Convert to i32 using MXCSR default rounding mode (round-to-nearest-even).
+            let i32s = _mm256_cvtps_epi32(v);
             // Extract 128-bit halves and pack
             let lo = _mm256_castsi256_si128(i32s);
             let hi = _mm256_extracti128_si256::<1>(i32s);
@@ -1559,76 +1551,63 @@ impl U8SimdVec for U8VecAvx {
         fn store_interleaved_3_impl(a: __m256i, b: __m256i, c: __m256i, dest: &mut [u8]) {
             assert!(dest.len() >= 3 * U8VecAvx::LEN);
 
-            // U8 Masks
-            let mask_a0 = _mm256_setr_epi8(
-                0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5, -1, -1, 6, -1, -1, 7, -1,
-                -1, 8, -1, -1, 9, -1, -1, 10, -1,
-            );
-            let mask_a1 = _mm256_setr_epi8(
-                -1, 11, -1, -1, 12, -1, -1, 13, -1, -1, 14, -1, -1, 15, -1, -1, 0, -1, -1, 1, -1,
-                -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5,
-            );
-            let mask_a2 = _mm256_setr_epi8(
-                -1, -1, 6, -1, -1, 7, -1, -1, 8, -1, -1, 9, -1, -1, 10, -1, -1, 11, -1, -1, 12, -1,
-                -1, 13, -1, -1, 14, -1, -1, 15, -1, -1,
-            );
-            let mask_b0 = _mm256_setr_epi8(
-                -1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5, -1, -1, 6, -1, -1, 7,
-                -1, -1, 8, -1, -1, 9, -1, -1, 10,
-            );
-            let mask_b1 = _mm256_setr_epi8(
-                -1, -1, 11, -1, -1, 12, -1, -1, 13, -1, -1, 14, -1, -1, 15, -1, -1, 0, -1, -1, 1,
-                -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1,
-            );
-            let mask_b2 = _mm256_setr_epi8(
-                5, -1, -1, 6, -1, -1, 7, -1, -1, 8, -1, -1, 9, -1, -1, 10, -1, -1, 11, -1, -1, 12,
-                -1, -1, 13, -1, -1, 14, -1, -1, 15, -1,
-            );
-            let mask_c0 = _mm256_setr_epi8(
-                -1, -1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5, -1, -1, 6, -1,
-                -1, 7, -1, -1, 8, -1, -1, 9, -1, -1,
-            );
-            let mask_c1 = _mm256_setr_epi8(
-                10, -1, -1, 11, -1, -1, 12, -1, -1, 13, -1, -1, 14, -1, -1, 15, -1, -1, 0, -1, -1,
-                1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1,
-            );
-            let mask_c2 = _mm256_setr_epi8(
-                -1, 5, -1, -1, 6, -1, -1, 7, -1, -1, 8, -1, -1, 9, -1, -1, 10, -1, -1, 11, -1, -1,
-                12, -1, -1, 13, -1, -1, 14, -1, -1, 15,
-            );
+            // In-lane 3-way interleave per 128-bit block using 16-byte broadcasted masks,
+            // followed by 3 cross-lane permutes (StoreTransposedBlocks3 pattern).
+            let mask_a0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5,
+            ));
+            let mask_b0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1,
+            ));
+            let mask_c0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1,
+            ));
 
-            // Create duplicated vectors for lane swizzling
-            let a_dup_lo = _mm256_permute2x128_si256::<0x00>(a, a);
-            let b_dup_lo = _mm256_permute2x128_si256::<0x00>(b, b);
-            let c_dup_lo = _mm256_permute2x128_si256::<0x00>(c, c);
+            let mask_a1 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, 6, -1, -1, 7, -1, -1, 8, -1, -1, 9, -1, -1, 10, -1,
+            ));
+            let mask_b1 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                5, -1, -1, 6, -1, -1, 7, -1, -1, 8, -1, -1, 9, -1, -1, 10,
+            ));
+            let mask_c1 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, 5, -1, -1, 6, -1, -1, 7, -1, -1, 8, -1, -1, 9, -1, -1,
+            ));
 
-            let a_dup_hi = _mm256_permute2x128_si256::<0x11>(a, a);
-            let b_dup_hi = _mm256_permute2x128_si256::<0x11>(b, b);
-            let c_dup_hi = _mm256_permute2x128_si256::<0x11>(c, c);
+            let mask_a2 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, 11, -1, -1, 12, -1, -1, 13, -1, -1, 14, -1, -1, 15, -1, -1,
+            ));
+            let mask_b2 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, 11, -1, -1, 12, -1, -1, 13, -1, -1, 14, -1, -1, 15, -1,
+            ));
+            let mask_c2 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                10, -1, -1, 11, -1, -1, 12, -1, -1, 13, -1, -1, 14, -1, -1, 15,
+            ));
 
-            let out0 = _mm256_or_si256(
+            let blk0 = _mm256_or_si256(
                 _mm256_or_si256(
-                    _mm256_shuffle_epi8(a_dup_lo, mask_a0),
-                    _mm256_shuffle_epi8(b_dup_lo, mask_b0),
+                    _mm256_shuffle_epi8(a, mask_a0),
+                    _mm256_shuffle_epi8(b, mask_b0),
                 ),
-                _mm256_shuffle_epi8(c_dup_lo, mask_c0),
+                _mm256_shuffle_epi8(c, mask_c0),
             );
-
-            let out1 = _mm256_or_si256(
+            let blk1 = _mm256_or_si256(
                 _mm256_or_si256(
                     _mm256_shuffle_epi8(a, mask_a1),
                     _mm256_shuffle_epi8(b, mask_b1),
                 ),
                 _mm256_shuffle_epi8(c, mask_c1),
             );
-
-            let out2 = _mm256_or_si256(
+            let blk2 = _mm256_or_si256(
                 _mm256_or_si256(
-                    _mm256_shuffle_epi8(a_dup_hi, mask_a2),
-                    _mm256_shuffle_epi8(b_dup_hi, mask_b2),
+                    _mm256_shuffle_epi8(a, mask_a2),
+                    _mm256_shuffle_epi8(b, mask_b2),
                 ),
-                _mm256_shuffle_epi8(c_dup_hi, mask_c2),
+                _mm256_shuffle_epi8(c, mask_c2),
             );
+
+            let out0 = _mm256_permute2x128_si256::<0x20>(blk0, blk1);
+            let out1 = _mm256_permute2x128_si256::<0x30>(blk2, blk0);
+            let out2 = _mm256_permute2x128_si256::<0x31>(blk1, blk2);
 
             // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
             unsafe {
@@ -1750,76 +1729,63 @@ impl U16SimdVec for U16VecAvx {
         fn store_interleaved_3_impl(a: __m256i, b: __m256i, c: __m256i, dest: &mut [u16]) {
             assert!(dest.len() >= 3 * U16VecAvx::LEN);
 
-            // U16 Masks
-            let mask_a0 = _mm256_setr_epi8(
-                0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1, -1, -1, 6, 7, -1, -1, -1,
-                -1, 8, 9, -1, -1, -1, -1, 10, 11,
-            );
-            let mask_a1 = _mm256_setr_epi8(
-                -1, -1, -1, -1, 12, 13, -1, -1, -1, -1, 14, 15, -1, -1, -1, -1, 0, 1, -1, -1, -1,
-                -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1,
-            );
-            let mask_a2 = _mm256_setr_epi8(
-                -1, -1, 6, 7, -1, -1, -1, -1, 8, 9, -1, -1, -1, -1, 10, 11, -1, -1, -1, -1, 12, 13,
-                -1, -1, -1, -1, 14, 15, -1, -1, -1, -1,
-            );
-            let mask_b0 = _mm256_setr_epi8(
-                -1, -1, 0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1, -1, -1, 6, 7, -1,
-                -1, -1, -1, 8, 9, -1, -1, -1, -1,
-            );
-            let mask_b1 = _mm256_setr_epi8(
-                10, 11, -1, -1, -1, -1, 12, 13, -1, -1, -1, -1, 14, 15, -1, -1, -1, -1, 0, 1, -1,
-                -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5,
-            );
-            let mask_b2 = _mm256_setr_epi8(
-                -1, -1, -1, -1, 6, 7, -1, -1, -1, -1, 8, 9, -1, -1, -1, -1, 10, 11, -1, -1, -1, -1,
-                12, 13, -1, -1, -1, -1, 14, 15, -1, -1,
-            );
-            let mask_c0 = _mm256_setr_epi8(
-                -1, -1, -1, -1, 0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1, -1, -1,
-                6, 7, -1, -1, -1, -1, 8, 9, -1, -1,
-            );
-            let mask_c1 = _mm256_setr_epi8(
-                -1, -1, 10, 11, -1, -1, -1, -1, 12, 13, -1, -1, -1, -1, 14, 15, -1, -1, -1, -1, 0,
-                1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1,
-            );
-            let mask_c2 = _mm256_setr_epi8(
-                4, 5, -1, -1, -1, -1, 6, 7, -1, -1, -1, -1, 8, 9, -1, -1, -1, -1, 10, 11, -1, -1,
-                -1, -1, 12, 13, -1, -1, -1, -1, 14, 15,
-            );
+            // In-lane 3-way interleave per 128-bit block using 16-byte broadcasted masks,
+            // followed by 3 cross-lane permutes (StoreTransposedBlocks3 pattern).
+            let mask_a0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1,
+            ));
+            let mask_b0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, 0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5,
+            ));
+            let mask_c0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, -1, -1, 0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1,
+            ));
 
-            // Create duplicated vectors for lane swizzling
-            let a_dup_lo = _mm256_permute2x128_si256::<0x00>(a, a);
-            let b_dup_lo = _mm256_permute2x128_si256::<0x00>(b, b);
-            let c_dup_lo = _mm256_permute2x128_si256::<0x00>(c, c);
+            let mask_a1 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, 6, 7, -1, -1, -1, -1, 8, 9, -1, -1, -1, -1, 10, 11,
+            ));
+            let mask_b1 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, -1, -1, 6, 7, -1, -1, -1, -1, 8, 9, -1, -1, -1, -1,
+            ));
+            let mask_c1 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                4, 5, -1, -1, -1, -1, 6, 7, -1, -1, -1, -1, 8, 9, -1, -1,
+            ));
 
-            let a_dup_hi = _mm256_permute2x128_si256::<0x11>(a, a);
-            let b_dup_hi = _mm256_permute2x128_si256::<0x11>(b, b);
-            let c_dup_hi = _mm256_permute2x128_si256::<0x11>(c, c);
+            let mask_a2 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, -1, -1, 12, 13, -1, -1, -1, -1, 14, 15, -1, -1, -1, -1,
+            ));
+            let mask_b2 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                10, 11, -1, -1, -1, -1, 12, 13, -1, -1, -1, -1, 14, 15, -1, -1,
+            ));
+            let mask_c2 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                -1, -1, 10, 11, -1, -1, -1, -1, 12, 13, -1, -1, -1, -1, 14, 15,
+            ));
 
-            let out0 = _mm256_or_si256(
+            let blk0 = _mm256_or_si256(
                 _mm256_or_si256(
-                    _mm256_shuffle_epi8(a_dup_lo, mask_a0),
-                    _mm256_shuffle_epi8(b_dup_lo, mask_b0),
+                    _mm256_shuffle_epi8(a, mask_a0),
+                    _mm256_shuffle_epi8(b, mask_b0),
                 ),
-                _mm256_shuffle_epi8(c_dup_lo, mask_c0),
+                _mm256_shuffle_epi8(c, mask_c0),
             );
-
-            let out1 = _mm256_or_si256(
+            let blk1 = _mm256_or_si256(
                 _mm256_or_si256(
                     _mm256_shuffle_epi8(a, mask_a1),
                     _mm256_shuffle_epi8(b, mask_b1),
                 ),
                 _mm256_shuffle_epi8(c, mask_c1),
             );
-
-            let out2 = _mm256_or_si256(
+            let blk2 = _mm256_or_si256(
                 _mm256_or_si256(
-                    _mm256_shuffle_epi8(a_dup_hi, mask_a2),
-                    _mm256_shuffle_epi8(b_dup_hi, mask_b2),
+                    _mm256_shuffle_epi8(a, mask_a2),
+                    _mm256_shuffle_epi8(b, mask_b2),
                 ),
-                _mm256_shuffle_epi8(c_dup_hi, mask_c2),
+                _mm256_shuffle_epi8(c, mask_c2),
             );
+
+            let out0 = _mm256_permute2x128_si256::<0x20>(blk0, blk1);
+            let out1 = _mm256_permute2x128_si256::<0x30>(blk2, blk0);
+            let out2 = _mm256_permute2x128_si256::<0x31>(blk1, blk2);
 
             // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
             unsafe {
