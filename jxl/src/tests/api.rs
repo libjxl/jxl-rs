@@ -74,6 +74,14 @@ fn test_set_pixel_format() {
     decoder.set_pixel_format(new_format.clone()).unwrap();
     assert_eq!(decoder.current_pixel_format().unwrap(), &new_format);
 
+    assert!(matches!(
+        decoder.set_pixel_format(JxlPixelFormat {
+            extra_channel_format: vec![None],
+            ..new_format
+        }),
+        Err(Error::ApiUsageError(_))
+    ));
+
     let endianness = crate::api::Endianness::native();
     for invalid in [
         JxlDataFormat::U8 { bit_depth: 0 },

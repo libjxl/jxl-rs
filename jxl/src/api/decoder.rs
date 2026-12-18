@@ -164,6 +164,17 @@ impl JxlDecoder {
                 "cannot set pixel format before BasicInfo",
             ));
         }
+        let expected_extra = self
+            .codestream_parser
+            .image_info
+            .basic_info()
+            .extra_channels
+            .len();
+        if pixel_format.extra_channel_format.len() != expected_extra {
+            return Err(Error::ApiUsageError(
+                "extra_channel_format length does not match number of extra channels",
+            ));
+        }
         if !pixel_format
             .color_data_format
             .iter()
