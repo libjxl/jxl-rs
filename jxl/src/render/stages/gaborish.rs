@@ -60,6 +60,7 @@ simd_function!(
             xsize,
             input_rows.view::<3, 3, 1>(),
             output_rows.view::<3, 1, 1>(),
+            #[inline(always)]
             |_x, inv, outv| {
                 macro_rules! step {
                     ($ch:literal) => {{
