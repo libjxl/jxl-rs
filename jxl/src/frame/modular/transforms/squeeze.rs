@@ -113,32 +113,46 @@ fn smooth_tendency_impl<D: SimdDescriptor>(
     b: D::I32Vec,
     c: D::I32Vec,
 ) -> D::I32Vec {
-    let a_b = a - b;
-    let b_c = b - c;
-    let a_c = a - c;
-    let abs_a_b = a_b.abs();
-    let abs_b_c = b_c.abs();
-    let abs_a_c = a_c.abs();
-    let non_monotonic = (a_b ^ b_c).lt_zero();
-    let skip = a_b.eq_zero().andnot(non_monotonic);
-    let skip = b_c.eq_zero().andnot(skip);
+    let not_dec = b.gt(a) | c.gt(b);
+    let not_inc = a.gt(b) | b.gt(c);
+    let non_monotonic = not_dec & not_inc;
+    let need_neg = c.gt(a);
 
-    let abs_a_b_3 = abs_a_b.mul_wide_take_high(D::I32Vec::splat(d, 0x55555556));
+    // When monotonic, these wrapping differences are exact unsigned distances in [0, 2^32 - 1].
+    let u_ab = need_neg.if_then_else_i32(b - a, a - b);
+    let u_bc = need_neg.if_then_else_i32(c - b, b - c);
+    let u_ac = need_neg.if_then_else_i32(c - a, a - c);
 
-    let x = shr!(D::I32Vec::splat(d, 2) + abs_a_c + abs_a_b_3, 2);
+    // Exact floor(u_ab / 3) for all u_ab in [0, 2^32 - 1]:
+    // q = floor((u_ab >> 1) / 3), so rem = u_ab - 6*q is in [0, 5].
+    let one = D::I32Vec::splat(d, 1);
+    let q = shr!(u_ab.bitcast_to_u32(), 1)
+        .bitcast_to_i32()
+        .mul_wide_take_high(D::I32Vec::splat(d, 0x5555_5556));
+    let rem = u_ab - (shl!(q, 2) + shl!(q, 1));
+    let u_ab_3 = shl!(q, 1) + D::I32Vec::splat(d, 3).gt(rem).maskz_i32(one);
 
-    let abs_a_b_2_add_x = shl!(abs_a_b, 1) + (x & D::I32Vec::splat(d, 1));
-    let x = x
-        .gt(abs_a_b_2_add_x)
-        .if_then_else_i32(shl!(abs_a_b, 1) + D::I32Vec::splat(d, 1), x);
+    // x = floor((u_ac + u_ab_3 + 2) / 4) <= floor(2^32 / 3) < i32::MAX.
+    let x = shr!(u_ac.bitcast_to_u32(), 2).bitcast_to_i32()
+        + shr!(
+            D::I32Vec::splat(d, 2) + u_ab_3 + (u_ac & D::I32Vec::splat(d, 3)),
+            2
+        );
 
-    let abs_b_c_2 = shl!(abs_b_c, 1);
-    let x = (x + (x & D::I32Vec::splat(d, 1)))
-        .gt(abs_b_c_2)
-        .if_then_else_i32(abs_b_c_2, x);
+    // Clamp u_ab and u_bc to (1 << 30) - 1 so 2 * safe + 1 <= i32::MAX.
+    // Since x <= floor(2^32 / 3) < 2 * ((1 << 30) - 1), larger distances never trigger clamping.
+    let top2 = D::I32Vec::splat(d, !0x3fff_ffffu32 as i32);
+    let limit = D::I32Vec::splat(d, 0x3fff_ffff);
 
-    let need_neg = a_c.lt_zero();
-    let x = skip.maskz_i32(x);
+    let safe_ab = (u_ab & top2).eq_zero().if_then_else_i32(u_ab, limit);
+    let ab_2_add_x = shl!(safe_ab, 1) + (x & one);
+    let x = x.gt(ab_2_add_x).if_then_else_i32(shl!(safe_ab, 1) + one, x);
+
+    let safe_bc = (u_bc & top2).eq_zero().if_then_else_i32(u_bc, limit);
+    let bc_2 = shl!(safe_bc, 1);
+    let x = (x + (x & one)).gt(bc_2).if_then_else_i32(bc_2, x);
+
+    let x = non_monotonic.maskz_i32(x);
     need_neg.if_then_else_i32(-x, x)
 }
 
@@ -221,11 +235,14 @@ fn unsqueeze_impl<D: SimdDescriptor>(
     prev: D::I32Vec,
 ) -> (D::I32Vec, D::I32Vec) {
     let tendency = smooth_tendency_impl(d, prev, avg, next_avg);
-    let diff = res + tendency;
-    let sign = shr!(diff.bitcast_to_u32(), 31).bitcast_to_i32();
-    let diff_2 = shr!(diff + sign, 1);
+    // Compute trunc(((res as i64) + (tendency as i64)) / 2) without overflowing i32:
+    // floor_half = floor((res + tendency) / 2), negative iff res + tendency < 0.
+    let xor = res ^ tendency;
+    let floor_half = (res & tendency) + shr!(xor, 1);
+    let diff_neg = shr!(floor_half.bitcast_to_u32(), 31).bitcast_to_i32();
+    let diff_2 = floor_half + (diff_neg & xor & D::I32Vec::splat(d, 1));
     let a = avg + diff_2;
-    let b = a - diff;
+    let b = a - (res + tendency);
     (a, b)
 }
 
@@ -1333,4 +1350,42 @@ pub fn do_vsqueeze_step(
             buffers,
         );
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_unsqueeze_i32_no_overflow<D: SimdDescriptor>(d: D) {
+        d.call(|d| {
+            const CASES: &[(i32, i32, i32, i32)] = &[
+                (1_000_000_000, 0, 2_000_000_000, 0),
+                (0, 0, 1_500_000_000, -1_500_000_000),
+                (0, -1_200_000_000, 2_000_000_000, -2_000_000_000),
+                (0, 1_200_000_000, -2_000_000_000, 2_000_000_000),
+                (0, -1, i32::MAX, i32::MIN),
+                (0, 1, i32::MIN, i32::MAX),
+                (i32::MAX, 0, i32::MIN, i32::MAX),
+                (i32::MIN, 0, i32::MAX, i32::MIN),
+            ];
+            let mut out_a = [0i32; 16];
+            let mut out_b = [0i32; 16];
+            for &(avg, res, next_avg, prev) in CASES {
+                let (exp_a, exp_b) = unsqueeze_scalar(avg, res, next_avg, prev);
+                let (a, b) = unsqueeze_impl(
+                    d,
+                    D::I32Vec::splat(d, avg),
+                    D::I32Vec::splat(d, res),
+                    D::I32Vec::splat(d, next_avg),
+                    D::I32Vec::splat(d, prev),
+                );
+                a.store(&mut out_a);
+                b.store(&mut out_b);
+                assert!(out_a[..D::I32Vec::LEN].iter().all(|&v| v == exp_a));
+                assert!(out_b[..D::I32Vec::LEN].iter().all(|&v| v == exp_b));
+            }
+        });
+    }
+
+    jxl_simd::test_all_instruction_sets!(test_unsqueeze_i32_no_overflow);
 }
