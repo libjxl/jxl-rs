@@ -72,6 +72,8 @@ pub struct Histograms {
     context_map: Vec<u8>,
     /// Explicitly stored: context_map can get padded so we cannot use .last()
     lz_dist_cluster: u8,
+    /// True when LZ77 is enabled and no non-distance context maps to `lz_dist_cluster`.
+    lz_dist_cluster_only: bool,
     // TODO(veluca): figure out why this is unused.
     #[allow(dead_code)]
     log_alpha_size: usize,
@@ -686,10 +688,12 @@ impl Histograms {
 
         // Capture the LZ77 distance cluster BEFORE any later resize() can pad
         // context_map with zeros (see Histograms::resize and Frame::decode).
-        let lz_dist_cluster = if lz77_params.enabled {
-            *context_map.last().unwrap()
+        let (lz_dist_cluster, lz_dist_cluster_only) = if lz77_params.enabled {
+            let dist_cluster = *context_map.last().unwrap();
+            let dist_only = !context_map[..context_map.len() - 1].contains(&dist_cluster);
+            (dist_cluster, dist_only)
         } else {
-            0
+            (0, false)
         };
 
         let use_prefix_code = br.read(1)? != 0;
@@ -715,6 +719,7 @@ impl Histograms {
             lz77_length_uint,
             context_map,
             lz_dist_cluster,
+            lz_dist_cluster_only,
             log_alpha_size,
             uint_configs,
             codes,
@@ -750,7 +755,7 @@ impl Histograms {
             u32::MAX
         };
         for cluster in 0..self.uint_configs.len() {
-            if self.lz77_params.enabled && cluster as u8 == self.lz_dist_cluster {
+            if self.lz_dist_cluster_only && cluster as u8 == self.lz_dist_cluster {
                 continue;
             }
             let uint = &self.uint_configs[cluster];
@@ -831,6 +836,7 @@ mod test {
             lz77_length_uint: None,
             context_map: vec![0],
             lz_dist_cluster: 0,
+            lz_dist_cluster_only: false,
             log_alpha_size: 15,
             uint_configs: vec![uint_config],
             codes: Codes::Huffman(huff),
@@ -839,7 +845,7 @@ mod test {
 
         // With LZ77 enabled and min_symbol = 16, non-LZ symbols are restricted to < 16.
         let huff_lz = HuffmanCodes::byte_histogram();
-        let histograms_lz = Histograms {
+        let mut histograms_lz = Histograms {
             lz77_params: Lz77Params {
                 enabled: true,
                 min_symbol: Some(16),
@@ -848,12 +854,19 @@ mod test {
             lz77_length_uint: None,
             context_map: vec![0],
             lz_dist_cluster: 1, // cluster 1 is dist cluster, cluster 0 is data
+            lz_dist_cluster_only: true,
             log_alpha_size: 15,
             uint_configs: vec![uint_config, uint_config],
             codes: Codes::Huffman(huff_lz),
         };
         // Max symbol for data cluster 0 is clamped to min_symbol - 1 = 15.
         // For symbol 15 with config (4,2,0), max_bits is 4.
+        assert_eq!(histograms_lz.max_num_bits(), 4);
+
+        // If the distance cluster is shared with data contexts, it must not be skipped.
+        histograms_lz.lz_dist_cluster = 0;
+        histograms_lz.lz_dist_cluster_only = false;
+        histograms_lz.uint_configs = vec![uint_config];
         assert_eq!(histograms_lz.max_num_bits(), 4);
     }
 
@@ -870,6 +883,7 @@ mod test {
             lz77_length_uint: Some(uint_config),
             context_map: vec![0, 0],
             lz_dist_cluster: 0,
+            lz_dist_cluster_only: false,
             log_alpha_size: 15,
             uint_configs: vec![uint_config],
             codes: Codes::Huffman(HuffmanCodes::byte_histogram()),

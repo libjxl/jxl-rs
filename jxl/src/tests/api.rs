@@ -2340,3 +2340,14 @@ fn test_box_parser_short_ftyp_and_duplicate_jxlc() {
         Err(Error::InvalidBox)
     ));
 }
+
+#[test]
+fn test_vardct_lz77_shared_dist_cluster_max_num_bits() {
+    let data = include_bytes!("../../tests/testdata/vardct_lz77_shared_dist_cluster.jxl");
+    let params = DecodeParams {
+        pixel_format: Some(JxlPixelFormat::rgb8(0)),
+        ..Default::default()
+    };
+    let frames = decode::<u8>(data, params).unwrap();
+    assert_eq!(&frames[0][0].row(0)[..6], &[255; 6]);
+}
