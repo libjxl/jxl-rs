@@ -684,10 +684,8 @@ impl F32SimdVec for F32VecAvx512 {
         #[inline]
         fn round_store_u8_impl(v: __m512, dest: &mut [u8]) {
             assert!(dest.len() >= F32VecAvx512::LEN);
-            // Round to nearest integer
-            let rounded = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEAREST_INT }>(v);
-            // Convert to i32
-            let i32s = _mm512_cvtps_epi32(rounded);
+            // Convert to i32 using default MXCSR round-to-nearest-even.
+            let i32s = _mm512_cvtps_epi32(v);
             // Use pmovusdb: saturating conversion from 32-bit to 8-bit unsigned
             let u8s = _mm512_cvtusepi32_epi8(i32s);
             // Store 16 bytes
@@ -706,10 +704,8 @@ impl F32SimdVec for F32VecAvx512 {
         #[inline]
         fn round_store_u16_impl(v: __m512, dest: &mut [u16]) {
             assert!(dest.len() >= F32VecAvx512::LEN);
-            // Round to nearest integer
-            let rounded = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEAREST_INT }>(v);
-            // Convert to i32
-            let i32s = _mm512_cvtps_epi32(rounded);
+            // Convert to i32 using default MXCSR round-to-nearest-even.
+            let i32s = _mm512_cvtps_epi32(v);
             // Use pmovusdw: saturating conversion from 32-bit to 16-bit unsigned
             let u16s = _mm512_cvtusepi32_epi16(i32s);
             // Store 16 u16s (32 bytes)
