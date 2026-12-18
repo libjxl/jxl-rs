@@ -61,6 +61,7 @@ impl SimdDescriptor for Simd128Descriptor {
         self
     }
 
+    #[inline(always)]
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R {
         f(self)
     }
