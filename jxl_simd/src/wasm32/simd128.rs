@@ -66,6 +66,18 @@ impl SimdDescriptor for Simd128Descriptor {
     }
 }
 
+#[inline(always)]
+fn laneselect_i32(if_true: v128, if_false: v128, mask: v128) -> v128 {
+    #[cfg(target_feature = "relaxed-simd")]
+    {
+        i32x4_relaxed_laneselect(if_true, if_false, mask)
+    }
+    #[cfg(not(target_feature = "relaxed-simd"))]
+    {
+        v128_bitselect(if_true, if_false, mask)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 #[repr(transparent)]
 pub struct F32VecSimd128(v128, Simd128Descriptor);
@@ -361,12 +373,26 @@ impl F32SimdVec for F32VecSimd128 {
 
     #[inline(always)]
     fn max(self, other: F32VecSimd128) -> F32VecSimd128 {
-        F32VecSimd128(f32x4_max(self.0, other.0), self.1)
+        #[cfg(target_feature = "relaxed-simd")]
+        {
+            F32VecSimd128(f32x4_relaxed_max(self.0, other.0), self.1)
+        }
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        {
+            F32VecSimd128(f32x4_pmax(other.0, self.0), self.1)
+        }
     }
 
     #[inline(always)]
     fn min(self, other: F32VecSimd128) -> F32VecSimd128 {
-        F32VecSimd128(f32x4_min(self.0, other.0), self.1)
+        #[cfg(target_feature = "relaxed-simd")]
+        {
+            F32VecSimd128(f32x4_relaxed_min(self.0, other.0), self.1)
+        }
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        {
+            F32VecSimd128(f32x4_pmin(other.0, self.0), self.1)
+        }
     }
 
     #[inline(always)]
@@ -376,7 +402,14 @@ impl F32SimdVec for F32VecSimd128 {
 
     #[inline(always)]
     fn as_i32(self) -> I32VecSimd128 {
-        I32VecSimd128(i32x4_trunc_sat_f32x4(self.0), self.1)
+        #[cfg(target_feature = "relaxed-simd")]
+        {
+            I32VecSimd128(i32x4_relaxed_trunc_f32x4(self.0), self.1)
+        }
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        {
+            I32VecSimd128(i32x4_trunc_sat_f32x4(self.0), self.1)
+        }
     }
 
     #[inline(always)]
@@ -389,6 +422,9 @@ impl F32SimdVec for F32VecSimd128 {
     fn round_store_u8(self, dest: &mut [u8]) {
         assert!(dest.len() >= F32VecSimd128::LEN);
         let rounded = f32x4_nearest(self.0);
+        #[cfg(target_feature = "relaxed-simd")]
+        let i32s = i32x4_relaxed_trunc_f32x4(rounded);
+        #[cfg(not(target_feature = "relaxed-simd"))]
         let i32s = i32x4_trunc_sat_f32x4(rounded);
         // Saturate i32 -> i16 (signed narrow, preserving sign for next stage)
         let i16s = i16x8_narrow_i32x4(i32s, i32s);
@@ -402,19 +438,15 @@ impl F32SimdVec for F32VecSimd128 {
     fn round_store_u16(self, dest: &mut [u16]) {
         assert!(dest.len() >= F32VecSimd128::LEN);
         let rounded = f32x4_nearest(self.0);
+        #[cfg(target_feature = "relaxed-simd")]
+        let i32s = i32x4_relaxed_trunc_f32x4(rounded);
+        #[cfg(not(target_feature = "relaxed-simd"))]
         let i32s = i32x4_trunc_sat_f32x4(rounded);
         // Saturate i32 -> u16 (narrow to 16-bit)
         let u16s = u16x8_narrow_i32x4(i32s, i32s);
         // Store lower 8 bytes (4 u16s)
-        let lo = i64x2_extract_lane::<0>(u16s);
         // SAFETY: we checked dest has enough space.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (&raw const lo).cast::<u8>(),
-                dest.as_mut_ptr().cast::<u8>(),
-                8,
-            );
-        }
+        unsafe { v128_store64_lane::<0>(u16s, dest.as_mut_ptr().cast()) }
     }
 
     #[inline(always)]
@@ -434,22 +466,26 @@ impl F32SimdVec for F32VecSimd128 {
             i32x4_splat(0x7C00),
         );
 
-        // Subnormal (|x| < 2^-14): magic number trick to denormalize
-        // Adding 2^-14 normalizes the mantissa via float rounding,
-        // then integer-subtract the bias and shift to get the 10-bit mantissa.
-        let magic = u32x4_splat(113 << 23);
-        let subnorm = u32x4_shr(i32x4_sub(f32x4_add(abs, magic), magic), 13);
+        // Subnormal (|x| < 2^-14): add 2^-1 (ULP = 2^-24) so IEEE RNE rounds directly
+        // into the low 10 mantissa bits (or 0x0400 on carry to smallest normal).
+        let magic = u32x4_splat(126 << 23);
+        let subnorm = i32x4_sub(f32x4_add(abs, magic), magic);
 
-        // Inf/NaN (exp==255): set f16 exp=31, keep top 10 mantissa bits
+        // Inf/NaN (exp==255): set f16 exp=31, keep top 10 mantissa bits, and set quiet-NaN
+        // bit (0x0200) for any NaN so low-payload NaNs cannot collapse to infinity.
+        let is_nan = i32x4_gt(abs, u32x4_splat(0x7F80_0000));
         let infnan = v128_or(
-            u32x4_splat(0x7C00),
-            v128_and(abs_shifted, u32x4_splat(0x03FF)),
+            v128_or(
+                u32x4_splat(0x7C00),
+                v128_and(abs_shifted, u32x4_splat(0x03FF)),
+            ),
+            v128_and(is_nan, u32x4_splat(0x0200)),
         );
 
         let is_subnorm = i32x4_lt(abs, u32x4_splat(0x38800000));
         let is_infnan = i32x4_gt(abs, u32x4_splat(0x7F7FFFFF));
-        let result = v128_bitselect(subnorm, normal, is_subnorm);
-        let result = v128_bitselect(infnan, result, is_infnan);
+        let result = laneselect_i32(subnorm, normal, is_subnorm);
+        let result = laneselect_i32(infnan, result, is_infnan);
         let h = v128_or(sign, result);
 
         // Narrow u32->u16 and store
@@ -464,10 +500,7 @@ impl F32SimdVec for F32VecSimd128 {
     fn load_f16_bits(d: Self::Descriptor, mem: &[u16]) -> Self {
         assert!(mem.len() >= Self::LEN);
         // SAFETY: we just checked that `mem` has enough space.
-        let lo = unsafe { v128_load64_splat(mem.as_ptr().cast()) };
-        let zero = i32x4_splat(0);
-        let wide =
-            i8x16_shuffle::<0, 1, 16, 16, 2, 3, 16, 16, 4, 5, 16, 16, 6, 7, 16, 16>(lo, zero);
+        let wide = unsafe { u32x4_load_extend_u16x4(mem.as_ptr()) };
         let sign = i32x4_shl(v128_and(wide, u32x4_splat(0x8000)), 16);
         let mag = v128_and(wide, u32x4_splat(0x7FFF));
         let mag_shifted = i32x4_shl(mag, 13);
@@ -484,8 +517,8 @@ impl F32SimdVec for F32VecSimd128 {
 
         let is_subnorm = i32x4_lt(mag, u32x4_splat(0x0400));
         let is_infnan = i32x4_gt(mag, u32x4_splat(0x7BFF));
-        let result = v128_bitselect(subnorm, normal, is_subnorm);
-        let result = v128_bitselect(infnan, result, is_infnan);
+        let result = laneselect_i32(subnorm, normal, is_subnorm);
+        let result = laneselect_i32(infnan, result, is_infnan);
 
         Self(v128_or(sign, result), d)
     }
@@ -529,8 +562,15 @@ impl F32SimdVec for F32VecSimd128 {
         let base = u32x4_splat(0x01008080);
         let shuffle_mask = v128_or(v128_or(shl17, shl25), base);
 
-        // Perform the table lookup (out of range indices give 0)
-        F32VecSimd128(i8x16_swizzle(table.0, shuffle_mask), d)
+        // Perform the table lookup (indices are 0..8, padding bytes have bit 7 set -> 0)
+        #[cfg(target_feature = "relaxed-simd")]
+        {
+            F32VecSimd128(i8x16_relaxed_swizzle(table.0, shuffle_mask), d)
+        }
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        {
+            F32VecSimd128(i8x16_swizzle(table.0, shuffle_mask), d)
+        }
     }
 }
 
@@ -619,20 +659,14 @@ impl I32SimdVec for I32VecSimd128 {
     fn load_from_i16(d: Self::Descriptor, mem: &[i16]) -> Self {
         assert!(mem.len() >= Self::LEN);
         // SAFETY: we just checked that `mem` has enough space (4 * i16 = 8 bytes = 64 bits).
-        Self(
-            unsafe { i32x4_extend_low_i16x8(v128_load64_zero(mem.as_ptr().cast())) },
-            d,
-        )
+        Self(unsafe { i32x4_load_extend_i16x4(mem.as_ptr()) }, d)
     }
 
     #[inline(always)]
     fn load_from_u16(d: Self::Descriptor, mem: &[u16]) -> Self {
         assert!(mem.len() >= Self::LEN);
         // SAFETY: we just checked that `mem` has enough space (4 * u16 = 8 bytes = 64 bits).
-        Self(
-            unsafe { u32x4_extend_low_u16x8(v128_load64_zero(mem.as_ptr().cast())) },
-            d,
-        )
+        Self(unsafe { u32x4_load_extend_u16x4(mem.as_ptr()) }, d)
     }
 
     #[inline(always)]
@@ -686,18 +720,10 @@ impl I32SimdVec for I32VecSimd128 {
 
     #[inline(always)]
     fn mul_wide_take_high(self, rhs: I32VecSimd128) -> I32VecSimd128 {
-        // Multiply pairs and take the high 32 bits of each 64-bit result
+        // Multiply pairs and take the high 32 bits of each 64-bit result (odd i32 lanes).
         let lo = i64x2_extmul_low_i32x4(self.0, rhs.0); // [a0*b0, a1*b1] as i64
         let hi = i64x2_extmul_high_i32x4(self.0, rhs.0); // [a2*b2, a3*b3] as i64
-        // Extract high 32 bits: shift right by 32, then shuffle to pack
-        // After shift: lo = [hi(a0*b0), 0, hi(a1*b1), 0] as i32 view
-        // We want: [hi(a0*b0), hi(a1*b1), hi(a2*b2), hi(a3*b3)]
-        let lo_shifted = i64x2_shr(lo, 32);
-        let hi_shifted = i64x2_shr(hi, 32);
-        // Pack: take lanes 0,2 from lo_shifted and 0,2 from hi_shifted
-        // lo_shifted as i32x4: [hi0, 0, hi1, 0]
-        // hi_shifted as i32x4: [hi2, 0, hi3, 0]
-        I32VecSimd128(i32x4_shuffle::<0, 2, 4, 6>(lo_shifted, hi_shifted), self.1)
+        I32VecSimd128(i32x4_shuffle::<1, 3, 5, 7>(lo, hi), self.1)
     }
 
     #[inline(always)]
@@ -718,15 +744,8 @@ impl I32SimdVec for I32VecSimd128 {
         // Output bytes (lower 8): [l0,l1,l2,l3,l4,l5,l6,l7]
         let packed =
             i8x16_shuffle::<0, 1, 4, 5, 8, 9, 12, 13, 0, 0, 0, 0, 0, 0, 0, 0>(self.0, self.0);
-        let lo = i64x2_extract_lane::<0>(packed);
         // SAFETY: we checked that `dest` has enough space.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (&raw const lo).cast::<u8>(),
-                dest.as_mut_ptr().cast::<u8>(),
-                8,
-            );
-        }
+        unsafe { v128_store64_lane::<0>(packed, dest.as_mut_ptr().cast()) }
     }
 
     #[inline(always)]
@@ -737,11 +756,8 @@ impl I32SimdVec for I32VecSimd128 {
         // Output bytes (lower 4): [b0, b1, b2, b3]
         let packed =
             i8x16_shuffle::<0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>(self.0, self.0);
-        let val = u32x4_extract_lane::<0>(packed);
         // SAFETY: we checked that `dest` has enough space.
-        unsafe {
-            std::ptr::copy_nonoverlapping((&raw const val).cast::<u8>(), dest.as_mut_ptr(), 4);
-        }
+        unsafe { v128_store32_lane::<0>(packed, dest.as_mut_ptr().cast()) }
     }
 }
 
@@ -986,8 +1002,8 @@ impl I16SimdVec for I16VecSimd128 {
         assert!(dest.len() >= Self::LEN);
         let packed =
             i8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0>(self.0, self.0);
-        let val = u64x2_extract_lane::<0>(packed);
-        dest[..8].copy_from_slice(&val.to_ne_bytes());
+        // SAFETY: we checked that `dest` has enough space.
+        unsafe { v128_store64_lane::<0>(packed, dest.as_mut_ptr().cast()) }
     }
 }
 
@@ -1419,32 +1435,12 @@ impl SimdMask for MaskSimd128 {
 
     #[inline(always)]
     fn if_then_else_f32(self, if_true: F32VecSimd128, if_false: F32VecSimd128) -> F32VecSimd128 {
-        #[cfg(target_feature = "relaxed-simd")]
-        {
-            F32VecSimd128(
-                i32x4_relaxed_laneselect(if_true.0, if_false.0, self.0),
-                self.1,
-            )
-        }
-        #[cfg(not(target_feature = "relaxed-simd"))]
-        {
-            F32VecSimd128(v128_bitselect(if_true.0, if_false.0, self.0), self.1)
-        }
+        F32VecSimd128(laneselect_i32(if_true.0, if_false.0, self.0), self.1)
     }
 
     #[inline(always)]
     fn if_then_else_i32(self, if_true: I32VecSimd128, if_false: I32VecSimd128) -> I32VecSimd128 {
-        #[cfg(target_feature = "relaxed-simd")]
-        {
-            I32VecSimd128(
-                i32x4_relaxed_laneselect(if_true.0, if_false.0, self.0),
-                self.1,
-            )
-        }
-        #[cfg(not(target_feature = "relaxed-simd"))]
-        {
-            I32VecSimd128(v128_bitselect(if_true.0, if_false.0, self.0), self.1)
-        }
+        I32VecSimd128(laneselect_i32(if_true.0, if_false.0, self.0), self.1)
     }
 
     #[inline(always)]
