@@ -2238,4 +2238,44 @@ mod test {
         }
     }
     test_all_instruction_sets!(test_i16_store_interleaved_4);
+    fn test_scalar_and_simd_round_store_ties_to_even<D: SimdDescriptor>(d: D) {
+        let len = D::F32Vec::LEN;
+        let inputs_u8: [f32; 16] = [
+            0.0, 0.5, 1.5, 2.5, 3.5, 254.5, 255.0, -5.0, 300.0, 0.49, 0.51, 127.5, 128.5, 253.5,
+            10.5, 11.5,
+        ];
+        let expected_u8: [u8; 16] = [0, 0, 2, 2, 4, 254, 255, 0, 255, 0, 1, 128, 128, 254, 10, 12];
+        let mut out_u8 = [0u8; 16];
+        for offset in (0..16).step_by(len) {
+            D::F32Vec::load(d, &inputs_u8[offset..]).round_store_u8(&mut out_u8[offset..]);
+        }
+        assert_eq!(out_u8, expected_u8);
+
+        let inputs_u16: [f32; 16] = [
+            0.0, 0.5, 1.5, 2.5, 3.5, 32767.5, 32768.5, 65534.5, 65535.0, -10.0, 70000.0, 100000.0,
+            1234.4, 1234.6, 50000.5, 50001.5,
+        ];
+        let expected_u16: [u16; 16] = [
+            0, 0, 2, 2, 4, 32768, 32768, 65534, 65535, 0, 65535, 65535, 1234, 1235, 50000, 50002,
+        ];
+        let mut out_u16 = [0u16; 16];
+        for offset in (0..16).step_by(len) {
+            D::F32Vec::load(d, &inputs_u16[offset..]).round_store_u16(&mut out_u16[offset..]);
+        }
+        assert_eq!(out_u16, expected_u16);
+    }
+    test_all_instruction_sets!(test_scalar_and_simd_round_store_ties_to_even);
+
+    fn test_i32_abs_min<D: SimdDescriptor>(d: D) {
+        let len = D::I32Vec::LEN;
+        let input = [i32::MIN; 16];
+        let mut out = [0i32; 16];
+        for offset in (0..16).step_by(len) {
+            D::I32Vec::load(d, &input[offset..])
+                .abs()
+                .store(&mut out[offset..]);
+        }
+        assert_eq!(out, [i32::MIN.wrapping_abs(); 16]);
+    }
+    test_all_instruction_sets!(test_i32_abs_min);
 }
