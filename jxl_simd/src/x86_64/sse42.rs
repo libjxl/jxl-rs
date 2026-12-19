@@ -58,6 +58,7 @@ impl SimdDescriptor for Sse42Descriptor {
         }
     }
 
+    #[inline(always)]
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R {
         #[target_feature(enable = "sse4.2")]
         #[inline(never)]

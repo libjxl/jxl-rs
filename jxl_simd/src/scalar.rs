@@ -40,6 +40,7 @@ impl SimdDescriptor for ScalarDescriptor {
         Some(Self)
     }
 
+    #[inline(always)]
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R {
         // No special features needed for scalar implementation
         f(self)
