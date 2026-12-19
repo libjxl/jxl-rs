@@ -2238,4 +2238,86 @@ mod test {
         }
     }
     test_all_instruction_sets!(test_i16_store_interleaved_4);
+    fn test_f16_exhaustive_and_edge_cases<D: SimdDescriptor>(d: D) {
+        let len = D::F32Vec::LEN;
+        let mut bits = [0u16; 16];
+        let mut f32s = [0.0f32; 16];
+        let mut roundtrip = [0u16; 16];
+        for base in (0u32..65536).step_by(len) {
+            for (i, slot) in bits[..len].iter_mut().enumerate() {
+                *slot = (base + i as u32) as u16;
+            }
+            let v = D::F32Vec::load_f16_bits(d, &bits[..len]);
+            v.store(&mut f32s[..len]);
+            v.store_f16_bits(&mut roundtrip[..len]);
+            for i in 0..len {
+                let h = crate::f16::from_bits(bits[i]);
+                let expected_f = h.to_f32();
+                if expected_f.is_nan() {
+                    assert!(f32s[i].is_nan(), "expected NaN for f16 {:#06x}", bits[i]);
+                    assert!(
+                        crate::f16::from_bits(roundtrip[i]).to_f32().is_nan(),
+                        "roundtrip NaN collapsed for f16 {:#06x}: got {:#06x}",
+                        bits[i],
+                        roundtrip[i]
+                    );
+                } else {
+                    assert_eq!(
+                        f32s[i].to_bits(),
+                        expected_f.to_bits(),
+                        "load_f16_bits mismatch for {:#06x}",
+                        bits[i]
+                    );
+                    assert_eq!(
+                        roundtrip[i], bits[i],
+                        "store_f16_bits roundtrip mismatch for {:#06x}",
+                        bits[i]
+                    );
+                }
+            }
+        }
+
+        let ulp = 2f32.powi(-24);
+        let special: [f32; 16] = [
+            f32::from_bits(0x3300_0001),
+            f32::from_bits(0xB300_0001),
+            0.5 * ulp,
+            1.5 * ulp,
+            2.5 * ulp,
+            1023.5 * ulp,
+            65519.996,
+            65520.0,
+            -65520.0,
+            f32::from_bits(0x7F80_0001),
+            f32::from_bits(0xFF80_0001),
+            f32::from_bits(0x7FC0_0000),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.0,
+        ];
+        let mut out = [0u16; 16];
+        for offset in (0..16).step_by(len) {
+            D::F32Vec::load(d, &special[offset..]).store_f16_bits(&mut out[offset..]);
+        }
+        for i in 0..16 {
+            let expected = crate::f16::from_f32(special[i]);
+            if special[i].is_nan() {
+                assert!(
+                    crate::f16::from_bits(out[i]).to_f32().is_nan(),
+                    "NaN {:#010x} turned into non-NaN {:#06x}",
+                    special[i].to_bits(),
+                    out[i]
+                );
+            } else {
+                assert_eq!(
+                    out[i],
+                    expected.to_bits(),
+                    "store_f16_bits mismatch at index {i} (input {:#010x})",
+                    special[i].to_bits()
+                );
+            }
+        }
+    }
+    test_all_instruction_sets!(test_f16_exhaustive_and_edge_cases);
 }
