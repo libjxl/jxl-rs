@@ -39,6 +39,15 @@ pub trait JxlBitstreamInput {
         }
         Ok(skipped)
     }
+
+    /// Returns a contiguous slice of already-buffered input bytes, if available.
+    ///
+    /// If non-empty, these bytes must match what subsequent calls to [`read`](Self::read)
+    /// would yield, and calling [`skip`](Self::skip) with `n <= slice.len()` must advance
+    /// past those `n` bytes. The default implementation returns an empty slice.
+    fn as_slice(&self) -> &[u8] {
+        &[]
+    }
 }
 
 impl JxlBitstreamInput for &[u8] {
@@ -54,6 +63,10 @@ impl JxlBitstreamInput for &[u8] {
         let num = bytes.min(self.len());
         self.consume(num);
         Ok(num)
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        self
     }
 }
 
