@@ -94,55 +94,69 @@ fn convolve_noise_simd_impl<D: SimdDescriptor>(
     let out_view = output_rows.view::<3, 1, 1>();
     if previous_call_was_previous_row {
         let slot = state.slot & 3;
-        for_each_chunk(d, xsize, in_view, out_view, |x, inv, outv| {
-            let idx = x / len;
-            macro_rules! step {
-                ($ch:literal, $s:ident) => {{
-                    let [rs, hist @ ..] = &mut $s[idx];
-                    let prev_state = D::I32Vec::load(d, rs);
-                    let r4 = row_sum!(inv, $ch, 2);
-                    let sum_5x5 = prev_state + r4;
-                    let p00 = inv.load::<_, $ch>(d, 0, 0);
-                    let result = sum_5x5.as_f32().mul_add(c_sum, p00.as_f32() * c_center);
-                    outv.store::<_, $ch>(d, 0, result);
-                    let r0 = D::I32Vec::load(d, &hist[slot]);
-                    r4.store(&mut hist[slot]);
-                    let next_state = sum_5x5 - r0;
-                    next_state.store(rs);
-                }};
-            }
-            step!(0, s0);
-            step!(1, s1);
-            step!(2, s2);
-        });
+        for_each_chunk(
+            d,
+            xsize,
+            in_view,
+            out_view,
+            #[inline(always)]
+            |x, inv, outv| {
+                let idx = x / len;
+                macro_rules! step {
+                    ($ch:literal, $s:ident) => {{
+                        let [rs, hist @ ..] = &mut $s[idx];
+                        let prev_state = D::I32Vec::load(d, rs);
+                        let r4 = row_sum!(inv, $ch, 2);
+                        let sum_5x5 = prev_state + r4;
+                        let p00 = inv.load::<_, $ch>(d, 0, 0);
+                        let result = sum_5x5.as_f32().mul_add(c_sum, p00.as_f32() * c_center);
+                        outv.store::<_, $ch>(d, 0, result);
+                        let r0 = D::I32Vec::load(d, &hist[slot]);
+                        r4.store(&mut hist[slot]);
+                        let next_state = sum_5x5 - r0;
+                        next_state.store(rs);
+                    }};
+                }
+                step!(0, s0);
+                step!(1, s1);
+                step!(2, s2);
+            },
+        );
         state.slot = (slot + 1) & 3;
     } else {
-        for_each_chunk(d, xsize, in_view, out_view, |x, inv, outv| {
-            let idx = x / len;
-            macro_rules! step {
-                ($ch:literal, $s:ident) => {{
-                    let p00 = inv.load::<_, $ch>(d, 0, 0);
-                    let r0 = row_sum!(inv, $ch, -2);
-                    let r1 = row_sum!(inv, $ch, -1);
-                    let r2 = row_sum!(inv, $ch, 0);
-                    let r3 = row_sum!(inv, $ch, 1);
-                    let r4 = row_sum!(inv, $ch, 2);
-                    let sum_5x5 = r0 + r1 + r2 + r3 + r4;
-                    let result = sum_5x5.as_f32().mul_add(c_sum, p00.as_f32() * c_center);
-                    outv.store::<_, $ch>(d, 0, result);
-                    let next_state = sum_5x5 - r0;
-                    let [rs, h0, h1, h2, h3] = &mut $s[idx];
-                    next_state.store(rs);
-                    r1.store(h0);
-                    r2.store(h1);
-                    r3.store(h2);
-                    r4.store(h3);
-                }};
-            }
-            step!(0, s0);
-            step!(1, s1);
-            step!(2, s2);
-        });
+        for_each_chunk(
+            d,
+            xsize,
+            in_view,
+            out_view,
+            #[inline(always)]
+            |x, inv, outv| {
+                let idx = x / len;
+                macro_rules! step {
+                    ($ch:literal, $s:ident) => {{
+                        let p00 = inv.load::<_, $ch>(d, 0, 0);
+                        let r0 = row_sum!(inv, $ch, -2);
+                        let r1 = row_sum!(inv, $ch, -1);
+                        let r2 = row_sum!(inv, $ch, 0);
+                        let r3 = row_sum!(inv, $ch, 1);
+                        let r4 = row_sum!(inv, $ch, 2);
+                        let sum_5x5 = r0 + r1 + r2 + r3 + r4;
+                        let result = sum_5x5.as_f32().mul_add(c_sum, p00.as_f32() * c_center);
+                        outv.store::<_, $ch>(d, 0, result);
+                        let next_state = sum_5x5 - r0;
+                        let [rs, h0, h1, h2, h3] = &mut $s[idx];
+                        next_state.store(rs);
+                        r1.store(h0);
+                        r2.store(h1);
+                        r3.store(h2);
+                        r4.store(h3);
+                    }};
+                }
+                step!(0, s0);
+                step!(1, s1);
+                step!(2, s2);
+            },
+        );
         state.slot = 0;
     }
 }
