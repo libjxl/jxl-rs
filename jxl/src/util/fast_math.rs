@@ -70,10 +70,11 @@ pub fn fast_erff_simd<D: SimdDescriptor>(d: D, x: D::F32Vec) -> D::F32Vec {
     );
     let denom2 = denom1.mul_add(absx, D::F32Vec::splat(d, 2.32120216e-01));
     let denom3 = denom2.mul_add(absx, D::F32Vec::splat(d, 2.77820801e-01));
-    let denom4 = denom3.mul_add(absx, D::F32Vec::splat(d, 1.0));
+    let one = D::F32Vec::splat(d, 1.0);
+    let denom4 = denom3.mul_add(absx, one);
     let denom5 = denom4 * denom4;
-    let inv_denom5 = D::F32Vec::splat(d, 1.0) / denom5;
-    let result = D::F32Vec::splat(d, 1.0) - inv_denom5 * inv_denom5;
+    let inv_denom5 = one / denom5;
+    let result = inv_denom5.neg_mul_add(inv_denom5, one);
     result.copysign(x)
 }
 
