@@ -10,11 +10,10 @@ pub(crate) use crate::api::codestream_parser::frame_scan_info::FrameStartInfo;
 use crate::api::codestream_parser::image_info::ImageInfo;
 use crate::api::{
     BoxParserCheckpoint, Event, JxlBytesNeeded, JxlColorProfile, JxlDecoderOptions,
-    JxlOutputBuffer, JxlParallelRunner, JxlPixelFormat, JxlProgressiveStatus, ProfileLevel,
-    SmallBuffer, VisibleFrameSeekTarget,
+    JxlOutputBuffer, JxlParallelRunner, JxlPixelFormat, JxlProgressiveStatus, SmallBuffer,
+    VisibleFrameSeekTarget,
 };
 use crate::error::{Error, Result};
-use crate::headers::frame_header::FrameHeader;
 use crate::image::Rect;
 
 mod frame_info;
@@ -54,11 +53,6 @@ enum ParserState {
     },
     TrailingData,
     Done,
-}
-
-fn level5_limits(input: &CodestreamInput, decode_options: &JxlDecoderOptions) -> bool {
-    decode_options.max_profile_level == ProfileLevel::Main5
-        || input.box_parser().container_level() != Some(ProfileLevel::Main10)
 }
 
 fn check_size_limit(
@@ -154,15 +148,6 @@ pub(super) struct CodestreamParser {
     pub(super) frames_decoded: usize,
 }
 
-/// Where a frame is stored: reference frame 0-3, or LF frame 0-3 as 4-7.
-pub(super) fn stored_slot(header: &FrameHeader) -> Option<usize> {
-    if header.can_be_referenced {
-        Some(header.save_as_reference as usize)
-    } else {
-        (header.lf_level != 0).then(|| 3 + header.lf_level as usize)
-    }
-}
-
 impl CodestreamParser {
     pub(super) fn new() -> Self {
         Self {
@@ -212,6 +197,11 @@ impl CodestreamParser {
         {
             self.frames_decoded = 0;
         }
+    }
+
+    fn output_viewport(&self) -> Rect {
+        let shift = self.downsampling_shift;
+        self.crop_region.downsample_ceil((shift, shift))
     }
 
     pub(super) fn start_new_frame(
@@ -345,7 +335,8 @@ impl CodestreamParser {
                 ParserState::FileHeader => {
                     self.refill_and_parse(input, |c, input| {
                         c.local_buffer.with_br(|br, bits| {
-                            let level5_limits = level5_limits(input, decode_options);
+                            let level5_limits =
+                                input.box_parser().is_level5_limits_enforced(decode_options);
                             c.image_info.parse_file_header(
                                 decode_options,
                                 c.downsampling_shift,
@@ -365,7 +356,8 @@ impl CodestreamParser {
 
                 ParserState::ColorEncoding => {
                     self.refill_and_parse(input, |c, input| {
-                        let level5_limits = level5_limits(input, decode_options);
+                        let level5_limits =
+                            input.box_parser().is_level5_limits_enforced(decode_options);
                         c.local_buffer.with_br(|br, bits| {
                             c.image_info.parse_color_encoding(br, bits, level5_limits)
                         })
@@ -385,7 +377,8 @@ impl CodestreamParser {
                                 .state_checkpoint(c.local_buffer.consumed())?,
                         );
 
-                        let level5_limits = level5_limits(input, decode_options);
+                        let level5_limits =
+                            input.box_parser().is_level5_limits_enforced(decode_options);
                         c.local_buffer.with_br(|br, bits| {
                             c.frame_info.parse_frame_header(
                                 is_preview,
@@ -415,7 +408,7 @@ impl CodestreamParser {
                     }
 
                     let header = self.frame_info.current_frame_header().unwrap();
-                    let is_stored = stored_slot(header).is_some();
+                    let is_stored = header.stored_slot().is_some();
                     if !header.is_visible() {
                         process_mode = ProcessMode::SkipOutput;
                     } else if let Some(n) = self.visible_frames_to_skip.as_mut() {
@@ -457,22 +450,22 @@ impl CodestreamParser {
                         );
                     }
 
-                    let level5_limits = level5_limits(input, decode_options);
+                    let level5_limits =
+                        input.box_parser().is_level5_limits_enforced(decode_options);
                     let file_header = self.image_info.file_header();
                     let downsampling_shift = if is_preview {
                         0
                     } else {
                         self.downsampling_shift
                     };
-                    let crop_region = if is_preview {
+                    let output_viewport = if is_preview {
                         let preview = file_header.image_metadata.preview.as_ref().unwrap();
                         Rect {
                             origin: (0, 0),
                             size: (preview.xsize() as usize, preview.ysize() as usize),
                         }
                     } else {
-                        self.crop_region
-                            .downsample_ceil((downsampling_shift, downsampling_shift))
+                        self.output_viewport()
                     };
                     self.frame_info.make_frame(
                         &mut self.local_buffer,
@@ -484,7 +477,7 @@ impl CodestreamParser {
                         process_mode,
                         level5_limits,
                         downsampling_shift,
-                        crop_region,
+                        output_viewport,
                     )?;
 
                     if !matches!(process_mode, ProcessMode::Skip(..)) {
@@ -526,7 +519,7 @@ impl CodestreamParser {
                     let is_last = header.is_last;
                     if !is_preview
                         && !matches!(process_mode, ProcessMode::Skip(_))
-                        && let Some(slot) = stored_slot(header)
+                        && let Some(slot) = header.stored_slot()
                     {
                         self.slot_frames[slot] = Some(self.next_frame_index - 1);
                     }
