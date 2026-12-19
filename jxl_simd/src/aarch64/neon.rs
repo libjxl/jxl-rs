@@ -662,6 +662,14 @@ impl I32SimdVec for I32VecNeon {
             I32VecNeon(vabsq_s32(this.0), this.1)
         }
 
+        fn min(this: I32VecNeon, other: I32VecNeon) -> I32VecNeon {
+            I32VecNeon(vminq_s32(this.0, other.0), this.1)
+        }
+
+        fn max(this: I32VecNeon, other: I32VecNeon) -> I32VecNeon {
+            I32VecNeon(vmaxq_s32(this.0, other.0), this.1)
+        }
+
         fn as_f32(this: I32VecNeon) -> F32VecNeon {
             F32VecNeon(vcvtq_f32_s32(this.0), this.1)
         }
@@ -890,6 +898,14 @@ impl I16SimdVec for I16VecNeon {
     fn_neon! {
         fn abs(this: I16VecNeon) -> I16VecNeon {
             I16VecNeon(vabsq_s16(this.0), this.1)
+        }
+
+        fn min(this: I16VecNeon, other: I16VecNeon) -> I16VecNeon {
+            I16VecNeon(vminq_s16(this.0, other.0), this.1)
+        }
+
+        fn max(this: I16VecNeon, other: I16VecNeon) -> I16VecNeon {
+            I16VecNeon(vmaxq_s16(this.0, other.0), this.1)
         }
 
         fn gt(this: I16VecNeon, other: I16VecNeon) -> Mask16Neon {

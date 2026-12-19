@@ -6,8 +6,7 @@
 use std::ops::Range;
 
 use jxl_simd::{
-    F32SimdVec, I16SimdVec, I32SimdVec, SimdDescriptor, SimdMask, SimdMask16, U8SimdVec,
-    U16SimdVec, simd_function,
+    F32SimdVec, I16SimdVec, I32SimdVec, SimdDescriptor, U8SimdVec, U16SimdVec, simd_function,
 };
 
 use crate::api::{Endianness, JxlDataFormat};
@@ -139,8 +138,7 @@ fn i16_to_u8_simd<D: SimdDescriptor>(
     {
         let val = D::I16Vec::load(d, input_chunk);
         let scaled = val * scale;
-        let zeroclip = scaled.lt_zero().if_then_else_i16(zero, scaled);
-        let clip = scaled.gt(max).if_then_else_i16(max, zeroclip);
+        let clip = scaled.max(zero).min(max);
         clip.store_u8(output_chunk);
     }
 }
@@ -208,8 +206,7 @@ fn i32_to_u8_simd<D: SimdDescriptor>(
     {
         let val = D::I32Vec::load(d, input_chunk);
         let scaled = val * scale;
-        let zeroclip = scaled.lt_zero().if_then_else_i32(zero, scaled);
-        let clip = scaled.gt(max).if_then_else_i32(max, zeroclip);
+        let clip = scaled.max(zero).min(max);
         clip.store_u8(output_chunk);
     }
 }

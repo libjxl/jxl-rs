@@ -1037,6 +1037,14 @@ impl I32SimdVec for I32VecAvx512 {
         I32VecAvx512(_mm512_abs_epi32(this.0), this.1)
     });
 
+    fn_avx!(this: I32VecAvx512, fn min(rhs: I32VecAvx512) -> I32VecAvx512 {
+        I32VecAvx512(_mm512_min_epi32(this.0, rhs.0), this.1)
+    });
+
+    fn_avx!(this: I32VecAvx512, fn max(rhs: I32VecAvx512) -> I32VecAvx512 {
+        I32VecAvx512(_mm512_max_epi32(this.0, rhs.0), this.1)
+    });
+
     fn_avx!(this: I32VecAvx512, fn gt(rhs: I32VecAvx512) -> MaskAvx512 {
         MaskAvx512(_mm512_cmpgt_epi32_mask(this.0, rhs.0), this.1)
     });
@@ -1253,6 +1261,14 @@ impl I16SimdVec for I16VecAvx512 {
 
     fn_avx!(this: I16VecAvx512, fn abs() -> I16VecAvx512 {
         I16VecAvx512(_mm512_abs_epi16(this.0), this.1)
+    });
+
+    fn_avx!(this: I16VecAvx512, fn min(rhs: I16VecAvx512) -> I16VecAvx512 {
+        I16VecAvx512(_mm512_min_epi16(this.0, rhs.0), this.1)
+    });
+
+    fn_avx!(this: I16VecAvx512, fn max(rhs: I16VecAvx512) -> I16VecAvx512 {
+        I16VecAvx512(_mm512_max_epi16(this.0, rhs.0), this.1)
     });
 
     fn_avx!(this: I16VecAvx512, fn gt(rhs: I16VecAvx512) -> Mask16Avx512 {
