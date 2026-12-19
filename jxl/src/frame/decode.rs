@@ -629,16 +629,27 @@ impl Frame {
                     histograms,
                 });
             }
-            let max_num_bits = passes
+            // Each pass with `bits > 0` decodes signed coefficients in
+            // `[-(1 << (bits - 1)), (1 << (bits - 1)) - 1]`, shifted left by `shift`,
+            // and multi-pass coefficients are summed across passes.
+            let max_coeff_mag: u64 = passes
                 .iter()
                 .enumerate()
                 .map(|(pass, p)| {
-                    let shift = self.header.passes.shift.get(pass).copied().unwrap_or(0);
-                    p.histograms.max_num_bits().saturating_add(shift as usize)
+                    let bits = p.histograms.max_num_bits();
+                    if bits == 0 {
+                        return 0;
+                    }
+                    let shift = self.header.passes.shift.get(pass).copied().unwrap_or(0) as usize;
+                    let total_bits = (bits - 1).saturating_add(shift);
+                    if total_bits >= 16 {
+                        u64::MAX
+                    } else {
+                        1u64 << total_bits
+                    }
                 })
-                .max()
-                .unwrap_or(0);
-            let use_i16 = max_num_bits < 16;
+                .fold(0u64, u64::saturating_add);
+            let use_i16 = max_coeff_mag <= i16::MAX as u64;
             // Since the render pipeline keeps finalized channels, we only need to store
             // HF coefficients across calls if passes are decoded incrementally.
             let hf_coefficients = if passes.len() <= 1 {

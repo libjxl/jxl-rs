@@ -74,6 +74,14 @@ fn test_set_pixel_format() {
     decoder.set_pixel_format(new_format.clone()).unwrap();
     assert_eq!(decoder.current_pixel_format().unwrap(), &new_format);
 
+    assert!(matches!(
+        decoder.set_pixel_format(JxlPixelFormat {
+            extra_channel_format: vec![None],
+            ..new_format
+        }),
+        Err(Error::ApiUsageError(_))
+    ));
+
     let endianness = crate::api::Endianness::native();
     for invalid in [
         JxlDataFormat::U8 { bit_depth: 0 },
@@ -2331,4 +2339,26 @@ fn test_box_parser_short_ftyp_and_duplicate_jxlc() {
         decode::<f32>(&ooo_then_jxlc, DecodeParams::default()),
         Err(Error::InvalidBox)
     ));
+}
+
+#[test]
+fn test_vardct_lz77_shared_dist_cluster_max_num_bits() {
+    let data = include_bytes!("../../tests/testdata/vardct_lz77_shared_dist_cluster.jxl");
+    let params = DecodeParams {
+        pixel_format: Some(JxlPixelFormat::rgb8(0)),
+        ..Default::default()
+    };
+    let frames = decode::<u8>(data, params).unwrap();
+    assert_eq!(&frames[0][0].row(0)[..6], &[255; 6]);
+}
+
+#[test]
+fn test_vardct_multipass_use_i16_sum_bound() {
+    let data = include_bytes!("../../tests/testdata/vardct_multipass_i16_overflow.jxl");
+    let params = DecodeParams {
+        pixel_format: Some(JxlPixelFormat::rgb8(0)),
+        ..Default::default()
+    };
+    let frames = decode::<u8>(data, params).unwrap();
+    assert_eq!(&frames[0][0].row(0)[..6], &[255; 6]);
 }

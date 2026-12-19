@@ -64,14 +64,9 @@ pub fn linear_to_bt709_simd_vec<D: SimdDescriptor>(d: D, x: D::F32Vec) -> D::F32
         3.269049823284149e-1,
     ];
 
-    let a = x.abs();
-    D::F32Vec::splat(d, 0.018)
-        .gt(a)
-        .if_then_else_f32(
-            a * D::F32Vec::splat(d, 4.5),
-            eval_rational_poly_simd(d, a.sqrt(), P, Q),
-        )
-        .copysign(x)
+    let low = x * D::F32Vec::splat(d, 4.5);
+    let hi = eval_rational_poly_simd(d, x.max(D::F32Vec::splat(d, 0.0)).sqrt(), P, Q);
+    D::F32Vec::splat(d, 0.018).gt(x).if_then_else_f32(low, hi)
 }
 
 const PQ_M1: f64 = 2610.0 / 16384.0;
@@ -334,19 +329,20 @@ mod test {
 
     fn bt709_to_linear(samples: &mut [f32]) {
         for s in samples {
-            let a = s.abs() as f64;
-            let y = if a <= 0.081 {
-                a / 4.5
+            let x = *s as f64;
+            let y = if x <= 0.081 {
+                x / 4.5
             } else {
-                ((a + 0.099) / 1.099).powf(1.0 / 0.45)
+                ((x + 0.099) / 1.099).powf(1.0 / 0.45)
             };
-            *s = (y as f32).copysign(*s);
+            *s = y as f32;
         }
     }
 
     #[inline(always)]
     fn bt709_to_linear_simd<D: SimdDescriptor>(d: D, xsize: usize, samples: &mut [f32]) {
         let threshold = D::F32Vec::splat(d, 0.081);
+        let zero = D::F32Vec::splat(d, 0.0);
         let inv_4_5 = D::F32Vec::splat(d, 1.0 / 4.5);
         let scale = D::F32Vec::splat(d, 1.0 / 1.099);
         let offset = D::F32Vec::splat(d, 0.099 / 1.099);
@@ -357,13 +353,12 @@ mod test {
             .take(xsize.div_ceil(D::F32Vec::LEN))
         {
             let x = D::F32Vec::load(d, vec);
-            let a = x.abs();
-            let linear_part = a * inv_4_5;
-            let gamma_part = crate::util::fast_powf_simd(d, a.mul_add(scale, offset), exp);
+            let linear_part = x * inv_4_5;
+            let gamma_part =
+                crate::util::fast_powf_simd(d, x.max(zero).mul_add(scale, offset), exp);
             threshold
-                .gt(a)
+                .gt(x)
                 .if_then_else_f32(linear_part, gamma_part)
-                .copysign(x)
                 .store(vec);
         }
     }
@@ -461,13 +456,11 @@ mod test {
     /// Naive linear to BT.709 using actual pow for testing.
     fn linear_to_bt709_naive(samples: &mut [f32]) {
         for x in samples {
-            let a = x.abs();
-            *x = if a <= 0.018 {
-                a * 4.5
+            *x = if *x <= 0.018 {
+                *x * 4.5
             } else {
-                a.powf(0.45).mul_add(1.099, -0.099)
-            }
-            .copysign(*x);
+                x.powf(0.45).mul_add(1.099, -0.099)
+            };
         }
     }
 
