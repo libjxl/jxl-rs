@@ -14,6 +14,7 @@ use super::Animation;
 use crate::api::JxlProgressiveStatus;
 use crate::bit_reader::BitReader;
 use crate::error::Error;
+use crate::frame::DecoderState;
 use crate::headers::encodings::*;
 use crate::headers::extra_channels::ExtraChannelInfo;
 use crate::image::Rect;
@@ -734,6 +735,34 @@ impl FrameHeader {
             min(dims.1.checked_sub(origin.1).unwrap(), self.group_dim()),
         );
         Rect { origin, size }
+    }
+
+    pub fn used_slots(&self) -> [bool; 8] {
+        let mut slots = [false; 8];
+        if self.needs_blending() {
+            for info in self
+                .ec_blending_info
+                .iter()
+                .chain(std::iter::once(&self.blending_info))
+            {
+                slots[info.source as usize] = true;
+            }
+        }
+        if self.has_patches() {
+            slots[..DecoderState::MAX_STORED_FRAMES].fill(true);
+        }
+        if self.has_lf_frame() {
+            slots[DecoderState::MAX_STORED_FRAMES + self.lf_level as usize] = true;
+        }
+        slots
+    }
+
+    pub fn stored_slot(&self) -> Option<usize> {
+        if self.can_be_referenced {
+            Some(self.save_as_reference as usize)
+        } else {
+            (self.lf_level != 0).then(|| 3 + self.lf_level as usize)
+        }
     }
 
     pub fn postprocess(&mut self, nonserialized: &FrameHeaderNonserialized) {
