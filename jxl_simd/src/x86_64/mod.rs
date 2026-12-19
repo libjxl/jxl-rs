@@ -13,6 +13,77 @@ pub(super) mod avx512;
 #[cfg(feature = "sse42")]
 pub(super) mod sse42;
 
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+pub(super) const TARGET_SCALAR: u8 = 1;
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+pub(super) const TARGET_SSE42: u8 = 2;
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+pub(super) const TARGET_AVX: u8 = 3;
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+pub(super) const TARGET_AVX512: u8 = 4;
+
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+static CHOSEN_TARGET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+#[cold]
+#[inline(never)]
+fn init_chosen_target() -> u8 {
+    use crate::SimdDescriptor;
+    let target = {
+        #[cfg(feature = "avx512")]
+        if crate::Avx512Descriptor::new().is_some() {
+            TARGET_AVX512
+        } else if crate::AvxDescriptor::new().is_some() {
+            TARGET_AVX
+        } else if crate::Sse42Descriptor::new().is_some() {
+            TARGET_SSE42
+        } else {
+            TARGET_SCALAR
+        }
+        #[cfg(all(feature = "avx", not(feature = "avx512")))]
+        if crate::AvxDescriptor::new().is_some() {
+            TARGET_AVX
+        } else if crate::Sse42Descriptor::new().is_some() {
+            TARGET_SSE42
+        } else {
+            TARGET_SCALAR
+        }
+        #[cfg(all(feature = "sse42", not(feature = "avx"), not(feature = "avx512")))]
+        if crate::Sse42Descriptor::new().is_some() {
+            TARGET_SSE42
+        } else {
+            TARGET_SCALAR
+        }
+    };
+    CHOSEN_TARGET.store(target, std::sync::atomic::Ordering::Relaxed);
+    target
+}
+
+/// Returns the cached highest supported x86_64 SIMD target tag.
+#[cfg(any(feature = "sse42", feature = "avx", feature = "avx512"))]
+#[inline(always)]
+pub fn chosen_target() -> u8 {
+    #[cfg(feature = "avx512")]
+    if cfg!(all(target_feature = "avx512f", target_feature = "avx512bw")) {
+        return TARGET_AVX512;
+    }
+    #[cfg(all(feature = "avx", not(feature = "avx512")))]
+    if cfg!(all(
+        target_feature = "avx2",
+        target_feature = "fma",
+        target_feature = "f16c"
+    )) {
+        return TARGET_AVX;
+    }
+    #[cfg(all(feature = "sse42", not(feature = "avx"), not(feature = "avx512")))]
+    if cfg!(target_feature = "sse4.2") {
+        return TARGET_SSE42;
+    }
+    let t = CHOSEN_TARGET.load(std::sync::atomic::Ordering::Relaxed);
+    if t != 0 { t } else { init_chosen_target() }
+}
+
 #[macro_export]
 macro_rules! simd_function {
     (
@@ -29,11 +100,134 @@ macro_rules! simd_function {
         $pub fn $dname($($arg: $ty),*) $(-> $ret)? {
             #[allow(unused)]
             use $crate::SimdDescriptor;
-            $crate::simd_function_body_avx512!($name($($arg: $ty),*) $(-> $ret)?; ($($arg),*));
-            $crate::simd_function_body_avx!($name($($arg: $ty),*) $(-> $ret)?; ($($arg),*));
-            $crate::simd_function_body_sse42!($name($($arg: $ty),*) $(-> $ret)?; ($($arg),*));
-            $name($crate::ScalarDescriptor::new().unwrap(), $($arg),*)
+            $crate::simd_dispatch_x86_64!($name($($arg: $ty),*) $(-> $ret)?; ($($arg),*))
         }
+    };
+}
+
+#[cfg(feature = "avx512")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! simd_dispatch_x86_64 {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty )?; ($($val:expr),* $(,)?)) => {
+        match $crate::__x86_64_chosen_target() {
+            4 => {
+                // SAFETY: chosen_target() verified Avx512Descriptor::new().is_some().
+                let d = unsafe { $crate::Avx512Descriptor::new_unchecked() };
+                if cfg!(all(target_feature = "avx512f", target_feature = "avx512bw")) {
+                    $name(d, $($val),*)
+                } else {
+                    #[target_feature(enable = "avx512f,avx512bw")]
+                    fn avx512(d: $crate::Avx512Descriptor, $($arg: $ty),*) $(-> $ret)? {
+                        $name(d, $($val),*)
+                    }
+                    // SAFETY: chosen_target() verified avx512f and avx512bw.
+                    unsafe { avx512(d, $($arg),*) }
+                }
+            }
+            3 => {
+                // SAFETY: chosen_target() verified AvxDescriptor::new().is_some().
+                let d = unsafe { $crate::AvxDescriptor::new_unchecked() };
+                if cfg!(all(target_feature = "avx2", target_feature = "fma", target_feature = "f16c")) {
+                    $name(d, $($val),*)
+                } else {
+                    #[target_feature(enable = "avx2,fma,f16c")]
+                    fn avx(d: $crate::AvxDescriptor, $($arg: $ty),*) $(-> $ret)? {
+                        $name(d, $($val),*)
+                    }
+                    // SAFETY: chosen_target() verified avx2, fma and f16c.
+                    unsafe { avx(d, $($arg),*) }
+                }
+            }
+            2 => {
+                // SAFETY: chosen_target() verified Sse42Descriptor::new().is_some().
+                let d = unsafe { $crate::Sse42Descriptor::new_unchecked() };
+                if cfg!(target_feature = "sse4.2") {
+                    $name(d, $($val),*)
+                } else {
+                    #[target_feature(enable = "sse4.2")]
+                    fn sse42(d: $crate::Sse42Descriptor, $($arg: $ty),*) $(-> $ret)? {
+                        $name(d, $($val),*)
+                    }
+                    // SAFETY: chosen_target() verified sse4.2.
+                    unsafe { sse42(d, $($arg),*) }
+                }
+            }
+            _ => $name($crate::ScalarDescriptor::new().unwrap(), $($val),*),
+        }
+    };
+}
+
+#[cfg(all(feature = "avx", not(feature = "avx512")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! simd_dispatch_x86_64 {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty )?; ($($val:expr),* $(,)?)) => {
+        match $crate::__x86_64_chosen_target() {
+            3 => {
+                // SAFETY: chosen_target() verified AvxDescriptor::new().is_some().
+                let d = unsafe { $crate::AvxDescriptor::new_unchecked() };
+                if cfg!(all(target_feature = "avx2", target_feature = "fma", target_feature = "f16c")) {
+                    $name(d, $($val),*)
+                } else {
+                    #[target_feature(enable = "avx2,fma,f16c")]
+                    fn avx(d: $crate::AvxDescriptor, $($arg: $ty),*) $(-> $ret)? {
+                        $name(d, $($val),*)
+                    }
+                    // SAFETY: chosen_target() verified avx2, fma and f16c.
+                    unsafe { avx(d, $($arg),*) }
+                }
+            }
+            2 => {
+                // SAFETY: chosen_target() verified Sse42Descriptor::new().is_some().
+                let d = unsafe { $crate::Sse42Descriptor::new_unchecked() };
+                if cfg!(target_feature = "sse4.2") {
+                    $name(d, $($val),*)
+                } else {
+                    #[target_feature(enable = "sse4.2")]
+                    fn sse42(d: $crate::Sse42Descriptor, $($arg: $ty),*) $(-> $ret)? {
+                        $name(d, $($val),*)
+                    }
+                    // SAFETY: chosen_target() verified sse4.2.
+                    unsafe { sse42(d, $($arg),*) }
+                }
+            }
+            _ => $name($crate::ScalarDescriptor::new().unwrap(), $($val),*),
+        }
+    };
+}
+
+#[cfg(all(feature = "sse42", not(feature = "avx"), not(feature = "avx512")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! simd_dispatch_x86_64 {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty )?; ($($val:expr),* $(,)?)) => {
+        match $crate::__x86_64_chosen_target() {
+            2 => {
+                // SAFETY: chosen_target() verified Sse42Descriptor::new().is_some().
+                let d = unsafe { $crate::Sse42Descriptor::new_unchecked() };
+                if cfg!(target_feature = "sse4.2") {
+                    $name(d, $($val),*)
+                } else {
+                    #[target_feature(enable = "sse4.2")]
+                    fn sse42(d: $crate::Sse42Descriptor, $($arg: $ty),*) $(-> $ret)? {
+                        $name(d, $($val),*)
+                    }
+                    // SAFETY: chosen_target() verified sse4.2.
+                    unsafe { sse42(d, $($arg),*) }
+                }
+            }
+            _ => $name($crate::ScalarDescriptor::new().unwrap(), $($val),*),
+        }
+    };
+}
+
+#[cfg(not(any(feature = "sse42", feature = "avx", feature = "avx512")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! simd_dispatch_x86_64 {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty )?; ($($val:expr),* $(,)?)) => {
+        $name($crate::ScalarDescriptor::new().unwrap(), $($val),*)
     };
 }
 

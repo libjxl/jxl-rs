@@ -36,6 +36,13 @@ pub use x86_64::avx512::Avx512Descriptor;
 #[cfg(all(target_arch = "x86_64", feature = "sse42"))]
 pub use x86_64::sse42::Sse42Descriptor;
 
+#[doc(hidden)]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(feature = "sse42", feature = "avx", feature = "avx512")
+))]
+pub use x86_64::chosen_target as __x86_64_chosen_target;
+
 pub trait SimdDescriptor: Sized + Copy + Debug + Send + Sync + 'static {
     type F32Vec: F32SimdVec<Descriptor = Self>;
 
@@ -2238,4 +2245,29 @@ mod test {
         }
     }
     test_all_instruction_sets!(test_i16_store_interleaved_4);
+    crate::simd_function!(
+        cached_dispatch_test,
+        d: D,
+        fn cached_dispatch_impl(input: &[f32], output: &mut [f32]) -> usize {
+            let len = D::F32Vec::LEN;
+            for (s, o) in input.chunks_exact(len).zip(output.chunks_exact_mut(len)) {
+                (D::F32Vec::load(d, s) + D::F32Vec::splat(d, 1.0)).store(o);
+            }
+            len
+        }
+    );
+
+    #[test]
+    fn test_cached_simd_function_dispatch() {
+        let input = [2.0f32; 32];
+        let mut output = [0.0f32; 32];
+        let first_len = cached_dispatch_test(&input, &mut output);
+        assert!(first_len >= 1);
+        assert_eq!(output, [3.0f32; 32]);
+        // Second call exercises the cached target fast path.
+        output.fill(0.0);
+        let second_len = cached_dispatch_test(&input, &mut output);
+        assert_eq!(first_len, second_len);
+        assert_eq!(output, [3.0f32; 32]);
+    }
 }
