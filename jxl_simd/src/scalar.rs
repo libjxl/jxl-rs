@@ -202,12 +202,12 @@ impl F32SimdVec for f32 {
 
     #[inline(always)]
     fn round_store_u8(self, dest: &mut [u8]) {
-        dest[0] = self.round() as u8;
+        dest[0] = self.round_ties_even() as u8;
     }
 
     #[inline(always)]
     fn round_store_u16(self, dest: &mut [u16]) {
-        dest[0] = self.round() as u16;
+        dest[0] = self.round_ties_even() as u16;
     }
 
     #[inline(always)]
@@ -260,7 +260,7 @@ impl I32SimdVec for Wrapping<i32> {
 
     #[inline(always)]
     fn abs(self) -> Self {
-        Wrapping(self.0.abs())
+        Wrapping(self.0.wrapping_abs())
     }
 
     #[inline(always)]
