@@ -134,14 +134,50 @@ jobs:
         if: ${{ matrix.target == 'wasm32-wasip1' }}
         uses: bytecodealliance/actions/wasmtime/setup@v1
 
+      - name: Cache Intel SDE
+        id: cache-sde
+        if: ${{ matrix.simd == 'avx512' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sde
+          key: sde-924984
+
+      - name: Install Intel SDE
+        if: ${{ matrix.simd == 'avx512' && steps.cache-sde.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          SDE_ARCHIVE="${{ runner.temp }}/sde.tar.xz"
+          curl -fsSL -o "${SDE_ARCHIVE}" \
+            "https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz"
+          echo "94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50  ${SDE_ARCHIVE}" | sha256sum --check
+          mkdir -p "${{ runner.temp }}/sde"
+          tar --strip-components=1 -xJf "${SDE_ARCHIVE}" -C "${{ runner.temp }}/sde"
+          rm -f "${SDE_ARCHIVE}"
+
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ matrix.os }}-test-${{ matrix.simd }}
 
       - name: Tests with SIMD feature ${{ matrix.simd }}
-        if: ${{ matrix.simd != 'none' && !matrix.target }}
+        if: ${{ matrix.simd != 'none' && matrix.simd != 'avx512' && !matrix.target }}
         run: cargo test --release --all --no-fail-fast --no-default-features --features ${{ matrix.simd }}
+
+      - name: Tests with SIMD feature avx512 (Intel SDE)
+        if: ${{ matrix.simd == 'avx512' }}
+        run: |
+          cargo test --release --all --no-run --no-default-features --features avx512
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="${{ runner.temp }}/sde/sde64 -spr --" \
+            cargo test --release -p jxl_simd -p jxl_transforms --no-fail-fast --no-default-features --features avx512
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="${{ runner.temp }}/sde/sde64 -spr --" \
+            cargo test --release -p jxl --lib --no-fail-fast --no-default-features --features avx512 -- \
+              _avx512 \
+              consistency \
+              test_compare_pipelines_srgb_lossy_3x3 \
+              test_compare_pipelines_srgb_lossless_3x3a \
+              test_compare_pipelines_conformance_test_images_bicycles \
+              test_compare_pipelines_conformance_test_images_noise \
+              test_compare_pipelines_squeeze_edge
 
       - name: Tests with SIMD feature ${{ matrix.simd }} (wasm ${{ matrix.wasm_features }})
         if: ${{ matrix.target == 'wasm32-wasip1' }}
