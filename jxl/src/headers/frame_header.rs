@@ -575,6 +575,10 @@ impl FrameHeader {
                 || self.frame_type == FrameType::SkipProgressive)
     }
 
+    pub fn is_full_frame(&self) -> bool {
+        self.full_frame
+    }
+
     pub fn needs_blending(&self) -> bool {
         if !(self.frame_type == FrameType::RegularFrame
             || self.frame_type == FrameType::SkipProgressive)
