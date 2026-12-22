@@ -74,9 +74,126 @@ pub trait SimdDescriptor: Sized + Copy + Debug + Send + Sync + 'static {
     fn maybe_downgrade_128bit(self) -> Self::Descriptor128;
 
     /// Calls the given closure within a target feature context.
+    ///
     /// This enables establishing an unbroken chain of inline functions from the feature-annotated
     /// gateway up to the closure, allowing SIMD intrinsics to be used safely.
+    ///
+    /// # Performance
+    ///
+    /// Prefer [`simd_call!`] over calling this method directly. When compiling without the
+    /// descriptor's target features enabled globally (for example, portable `x86_64` builds),
+    /// an unannotated closure is compiled with baseline target features and cannot inline SIMD
+    /// intrinsics inside its own body. Its resulting inline cost can cause LLVM to leave the
+    /// closure uninlined behind a tiny trampoline in `call`, turning every SIMD operation into
+    /// an out-of-line function call.
+    ///
+    /// If calling this method directly, annotate the closure (and any SIMD helper functions it
+    /// calls) with `#[inline(always)]`:
+    ///
+    /// ```
+    /// use jxl_simd::{ScalarDescriptor, SimdDescriptor};
+    ///
+    /// let d = ScalarDescriptor::new().unwrap();
+    /// let result = d.call(
+    ///     #[inline(always)]
+    ///     |_d| 42,
+    /// );
+    /// assert_eq!(result, 42);
+    /// ```
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R;
+}
+
+/// Calls a closure within the target-feature context of a [`SimdDescriptor`], annotating the
+/// closure with `#[inline(always)]`.
+///
+/// Prefer this macro over calling [`SimdDescriptor::call`] directly. Without `#[inline(always)]`
+/// on the closure, portable builds (where target features such as `avx2,fma,f16c` are not
+/// enabled crate-wide) can fail to inline non-trivial closures into the `#[target_feature]`
+/// gateway inside [`SimdDescriptor::call`], causing every SIMD operation inside the closure to
+/// compile as an out-of-line function call.
+///
+/// Helper functions invoked from inside the closure should also be marked `#[inline(always)]` so
+/// they inherit the descriptor's target features.
+///
+/// Unlike [`simd_function!`], this macro delegates to the safe [`SimdDescriptor::call`] method
+/// and expands to zero `unsafe` code, making it usable in `#![forbid(unsafe_code)]` crates.
+///
+/// # Examples
+///
+/// ```
+/// use jxl_simd::{F32SimdVec, ScalarDescriptor, SimdDescriptor, simd_call};
+///
+/// #[inline(always)]
+/// fn scale<D: SimdDescriptor>(d: D, data: &mut [f32], factor: f32) {
+///     let f = D::F32Vec::splat(d, factor);
+///     for chunk in data.chunks_exact_mut(D::F32Vec::LEN) {
+///         (D::F32Vec::load(d, chunk) * f).store(chunk);
+///     }
+/// }
+///
+/// let d = ScalarDescriptor::new().unwrap();
+/// let mut buf = [1.0, 2.0, 3.0, 4.0];
+/// simd_call!(d, |d| scale(d, &mut buf, 2.0));
+/// assert_eq!(buf, [2.0, 4.0, 6.0, 8.0]);
+/// ```
+#[macro_export]
+macro_rules! simd_call {
+    ($d:expr, |$arg:pat_param| -> $ret:ty { $($body:tt)* } $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            |$arg| -> $ret { $($body)* },
+        )
+    };
+    ($d:expr, move |$arg:pat_param| -> $ret:ty { $($body:tt)* } $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            move |$arg| -> $ret { $($body)* },
+        )
+    };
+    ($d:expr, |$arg:pat_param| $body:expr $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            |$arg| $body,
+        )
+    };
+    ($d:expr, move |$arg:pat_param| $body:expr $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            move |$arg| $body,
+        )
+    };
+    ($d:expr, |$arg:ident : $ty:ty| -> $ret:ty { $($body:tt)* } $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            |$arg: $ty| -> $ret { $($body)* },
+        )
+    };
+    ($d:expr, move |$arg:ident : $ty:ty| -> $ret:ty { $($body:tt)* } $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            move |$arg: $ty| -> $ret { $($body)* },
+        )
+    };
+    ($d:expr, |$arg:ident : $ty:ty| $body:expr $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            |$arg: $ty| $body,
+        )
+    };
+    ($d:expr, move |$arg:ident : $ty:ty| $body:expr $(,)?) => {
+        $crate::SimdDescriptor::call(
+            $d,
+            #[inline(always)]
+            move |$arg: $ty| $body,
+        )
+    };
 }
 
 pub trait F32SimdVec:
@@ -882,7 +999,10 @@ mod test {
     // Test that the call method works, compiles, and can capture arguments
     fn test_call<D: SimdDescriptor>(d: D) {
         // Test basic call functionality
-        let result = d.call(|_d| 42);
+        let result = d.call(
+            #[inline(always)]
+            |_d| 42,
+        );
         assert_eq!(result, 42);
 
         // Test with capturing variables
@@ -893,16 +1013,19 @@ mod test {
         let input = vec![1.0f32; D::F32Vec::LEN * 4];
         let mut output = vec![0.0f32; D::F32Vec::LEN * 4];
 
-        d.call(|d| {
-            let mult_vec = D::F32Vec::splat(d, multiplier);
-            let add_vec = D::F32Vec::splat(d, addend);
+        d.call(
+            #[inline(always)]
+            |d| {
+                let mult_vec = D::F32Vec::splat(d, multiplier);
+                let add_vec = D::F32Vec::splat(d, addend);
 
-            for idx in (0..input.len()).step_by(D::F32Vec::LEN) {
-                let vec = D::F32Vec::load(d, &input[idx..]);
-                let result = vec * mult_vec + add_vec;
-                result.store(&mut output[idx..]);
-            }
-        });
+                for idx in (0..input.len()).step_by(D::F32Vec::LEN) {
+                    let vec = D::F32Vec::load(d, &input[idx..]);
+                    let result = vec * mult_vec + add_vec;
+                    result.store(&mut output[idx..]);
+                }
+            },
+        );
 
         // Verify results
         for &val in &output {
@@ -910,6 +1033,41 @@ mod test {
         }
     }
     test_all_instruction_sets!(test_call);
+
+    fn test_simd_call<D: SimdDescriptor>(d: D) {
+        assert_eq!(simd_call!(d, |_| 42), 42);
+        assert_eq!(simd_call!(d, |_d: D| -> i32 { 7 * 6 }), 42);
+
+        let owned = vec![2.0f32; D::F32Vec::LEN * 2];
+        let sum = simd_call!(d, move |d| -> f32 {
+            let mut acc = D::F32Vec::zero(d);
+            for chunk in owned.chunks_exact(D::F32Vec::LEN) {
+                acc += D::F32Vec::load(d, chunk);
+            }
+            let mut tmp = vec![0.0f32; D::F32Vec::LEN];
+            acc.store(&mut tmp);
+            tmp.into_iter().sum()
+        });
+        assert_eq!(sum, 4.0 * D::F32Vec::LEN as f32);
+
+        let input = vec![1.5f32; D::F32Vec::LEN * 4];
+        let mut output = vec![0.0f32; D::F32Vec::LEN * 4];
+        simd_call!(d, |d: D| {
+            let k = D::F32Vec::splat(d, 2.0);
+            for (src, dst) in input
+                .chunks_exact(D::F32Vec::LEN)
+                .zip(output.chunks_exact_mut(D::F32Vec::LEN))
+            {
+                (D::F32Vec::load(d, src) * k).store(dst);
+            }
+        });
+        assert!(output.iter().all(|&v| v == 3.0));
+
+        let moved_val = 9u32;
+        assert_eq!(simd_call!(d, move |_d: D| moved_val | 2), 11);
+        assert_eq!(simd_call!(d, |_| 1u32 | 2u32,), 3);
+    }
+    test_all_instruction_sets!(test_simd_call);
 
     fn test_neg<D: SimdDescriptor>(d: D) {
         // Test negation operation with enough elements for any SIMD size
