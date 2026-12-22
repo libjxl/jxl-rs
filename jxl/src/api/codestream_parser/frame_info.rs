@@ -159,6 +159,7 @@ impl FrameInfo {
         self.frame.as_ref().map(|x| x.toc())
     }
 
+    #[inline(never)]
     pub fn parse_frame_header(
         &mut self,
         is_preview: bool,
@@ -214,6 +215,7 @@ impl FrameInfo {
         Ok(())
     }
 
+    #[inline(never)]
     pub fn parse_toc(&mut self, br: &mut BitReader, bits: &mut usize) -> Result<Toc> {
         if self.toc_parser.is_none() {
             let num_toc_entries = self.frame_header.as_ref().unwrap().num_toc_entries();
@@ -236,6 +238,7 @@ impl FrameInfo {
         Ok(self.toc_parser.take().unwrap().finalize())
     }
 
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn make_frame(
         &mut self,
@@ -531,6 +534,7 @@ impl FrameInfo {
     // Ok(None) if the frame is complete
     // Ok(Some(len)) if we need `len` bytes to make progress
     // Err(_) if there was an error.
+    #[inline(never)]
     pub fn process_sections(
         &mut self,
         mut output_buffers: Option<&mut [JxlOutputBuffer<'_>]>,

@@ -32,6 +32,7 @@ impl Default for SigmaSource {
 }
 
 impl SigmaSource {
+    #[inline(never)]
     pub fn new(
         frame_header: &FrameHeader,
         lf_global: &LfGlobalState,

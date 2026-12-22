@@ -65,6 +65,7 @@ impl ImageInfo {
         self.file_header().image_metadata.xyb_encoded
     }
 
+    #[inline(never)]
     pub fn parse_file_header(
         &mut self,
         decode_options: &JxlDecoderOptions,
@@ -163,6 +164,7 @@ impl ImageInfo {
         Ok(())
     }
 
+    #[inline(never)]
     pub fn parse_color_encoding(
         &mut self,
         br: &mut BitReader,

@@ -11,7 +11,7 @@ use crate::util::sync::Mutex;
 // Note: this is meant to be used only in low-contention
 // scenarios.
 pub struct PerThreadStorage<T> {
-    storage: Mutex<Vec<T>>,
+    storage: Mutex<Vec<Box<T>>>,
     init: fn() -> T,
 }
 
@@ -23,7 +23,7 @@ impl<T> Debug for PerThreadStorage<T> {
 
 pub struct PerThreadStorageRef<'a, T> {
     r: &'a PerThreadStorage<T>,
-    val: Option<T>,
+    val: Option<Box<T>>,
 }
 
 impl<T> PerThreadStorage<T> {
@@ -34,16 +34,18 @@ impl<T> PerThreadStorage<T> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn alloc_new(&self) -> Box<T> {
+        Box::new((self.init)())
+    }
+
     pub fn get(&self) -> PerThreadStorageRef<'_, T> {
         let t = {
             let mut a = self.storage.lock().unwrap();
-            if let Some(x) = a.pop() {
-                x
-            } else {
-                drop(a);
-                (self.init)()
-            }
-        };
+            a.pop()
+        }
+        .unwrap_or_else(|| self.alloc_new());
         PerThreadStorageRef {
             r: self,
             val: Some(t),
@@ -62,12 +64,12 @@ impl<'a, T> Drop for PerThreadStorageRef<'a, T> {
 impl<'a, T> Deref for PerThreadStorageRef<'a, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        self.val.as_ref().unwrap()
+        self.val.as_deref().unwrap()
     }
 }
 
 impl<'a, T> DerefMut for PerThreadStorageRef<'a, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.val.as_mut().unwrap()
+        self.val.as_deref_mut().unwrap()
     }
 }

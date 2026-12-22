@@ -192,6 +192,7 @@ impl AnsHistogramInfo {
         Ok(alphabet_size)
     }
 
+    #[inline(never)]
     fn build_alias_map(
         alphabet_size: usize,
         log_bucket_size: usize,
@@ -387,7 +388,7 @@ impl AnsCodes {
         let bucket_mask = (1u32 << log_bucket_size) - 1;
         let table_size = 1usize << log_alpha_size;
         let mut buckets = vec![Bucket::default(); num * table_size];
-        let mut working_buckets = Box::new([WorkingBucket::default(); 256]);
+        let mut working_buckets = crate::util::box_array(WorkingBucket::default());
         let mut histograms = Vec::with_capacity(num);
         for bkt in buckets.chunks_exact_mut(table_size) {
             let info =

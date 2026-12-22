@@ -119,6 +119,7 @@ pub fn natural_coeff_order(transform: HfTransformType) -> Vec<u32> {
     out
 }
 
+#[inline(never)]
 pub fn decode_coeff_orders(
     used_orders: u32,
     br: &mut BitReader,
