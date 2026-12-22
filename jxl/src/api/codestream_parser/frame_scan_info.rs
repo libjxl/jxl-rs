@@ -3,9 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use crate::api::codestream_parser::{CodestreamParser, stored_slot};
+use crate::api::codestream_parser::CodestreamParser;
 use crate::api::{BoxParserCheckpoint, VisibleFrameInfo, VisibleFrameSeekTarget};
-use crate::frame::DecoderState;
 use crate::headers::Animation;
 use crate::headers::frame_header::FrameHeader;
 
@@ -73,22 +72,7 @@ impl FrameScanInfo {
         // Track frame dependencies through reference and LF slots. For blending we know
         // exactly which slots are used. For patches we conservatively assume any
         // reference slot may be used.
-        let mut used_slots = [false; 8];
-        if header.needs_blending() {
-            for blending_info in header
-                .ec_blending_info
-                .iter()
-                .chain(std::iter::once(&header.blending_info))
-            {
-                used_slots[blending_info.source as usize] = true;
-            }
-        }
-        if header.has_patches() {
-            used_slots[..DecoderState::MAX_STORED_FRAMES].fill(true);
-        }
-        if header.has_lf_frame() {
-            used_slots[DecoderState::MAX_STORED_FRAMES + header.lf_level as usize] = true;
-        }
+        let used_slots = header.used_slots();
 
         let decode_start = (0..8)
             .filter(|&s| used_slots[s])
@@ -112,7 +96,7 @@ impl FrameScanInfo {
             // A seek to this frame also restores everything else that is stored (except what this
             // frame overwrites without reading), since the frames after it may read it.
             let mut slots = self.stored_frames;
-            if let Some(slot) = stored_slot(header)
+            if let Some(slot) = header.stored_slot()
                 && !used_slots[slot]
             {
                 slots[slot] = None;
@@ -136,7 +120,7 @@ impl FrameScanInfo {
             self.visible_frame_index += 1;
         }
 
-        if let Some(slot) = stored_slot(header) {
+        if let Some(slot) = header.stored_slot() {
             self.stored_frames[slot] = Some((current_frame_index, decode_start));
         }
     }

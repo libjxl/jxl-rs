@@ -201,16 +201,17 @@ impl JxlDecoder {
     /// decoder will render the final image downsampled by `2^shift` times.
     ///
     /// This method may fail if crop region becomes unaligned when downsampling shift is changed
-    /// (see [`Self::set_crop_region`].)
+    /// (see [`Self::set_crop_region`]).
     ///
     /// # Errors
     ///
-    /// - Returns API usage error when called after the first frame header is decoded.
+    /// - Returns an API usage error when called in a decoder state that does not allow changing
+    ///   the downsampling shift.
     /// - Returns an error if the downsampling shift is out of supported range.
     pub fn set_downsampling_shift(&mut self, shift: u8) -> Result<()> {
-        if self.codestream_parser.frame_header_was_decoded() {
+        if !self.codestream_parser.is_view_change_allowed() {
             return Err(Error::ApiUsageError(
-                "cannot change downsampling shift after first frame header",
+                "cannot change downsampling shift in current decoder state",
             ));
         }
         if shift > 3 {
@@ -233,17 +234,17 @@ impl JxlDecoder {
     /// downsampling shift is also set, this method returns an error if `origin` is
     /// not aligned to downsampled image grid *before applying image orientation.*
     ///
-    /// This method will fail if frame decoding has already started. In that case, reset the
-    /// decoder before updating the crop region using [`JxlDecoder::reset`].
+    /// Returns an API usage error when called before `BasicInfo` or in a decoder state that does
+    /// not allow changing the crop region.
     pub fn set_crop_region(&mut self, region: Option<Rect>) -> Result<()> {
         if !self.codestream_parser.image_info.is_complete() {
             return Err(Error::ApiUsageError(
                 "crop region must be set after BasicInfo",
             ));
         }
-        if self.codestream_parser.frame_header_was_decoded() {
+        if !self.codestream_parser.is_view_change_allowed() {
             return Err(Error::ApiUsageError(
-                "cannot change crop region after first frame header",
+                "cannot change crop region in current decoder state",
             ));
         }
 
@@ -341,7 +342,9 @@ impl JxlDecoder {
         if !self.codestream_parser.image_info.is_complete() {
             return Err(Error::ApiUsageError("cannot seek before BasicInfo"));
         }
-        let checkpoint = self.codestream_parser.start_new_frame(&seek_target);
+        let checkpoint = self
+            .codestream_parser
+            .start_new_frame(&seek_target, &self.options);
         self.box_parser.reset_to_checkpoint(checkpoint);
         Ok(checkpoint.file_position)
     }
@@ -402,11 +405,27 @@ impl JxlDecoder {
         )
     }
 
+    /// Renders the last completed visible (non-preview) frame using the current crop
+    /// and downsampling shift. Requires `enable_repeated_decoding`.
+    pub fn rerender_frame(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer],
+        parallel_runner: Option<&mut (dyn JxlParallelRunner + '_)>,
+    ) -> Result<()> {
+        self.codestream_parser.rerender_frame(
+            &self.options,
+            self.box_parser.is_level5_limits_enforced(&self.options),
+            buffers,
+            parallel_runner.unwrap_or(&mut SequentialRunner),
+        )
+    }
+
     /// Draws all the pixels we have data for.
     ///
     /// Returns `true` if any new pixels were written to `buffers` since the previous call to
     /// `flush_pixels`; returns `false` if no new rendering has happened.
     ///
+    /// Not available when `enable_repeated_decoding` is enabled.
     /// See [`Self::process`] for alignment requirements on `buffers`.
     ///
     /// If this returns an `Err`, the caller must call [`Self::reset`] or drop the decoder before
@@ -416,6 +435,11 @@ impl JxlDecoder {
         buffers: &mut [JxlOutputBuffer],
         parallel_runner: Option<&mut (dyn JxlParallelRunner + '_)>,
     ) -> Result<bool> {
+        if self.options.enable_repeated_decoding {
+            return Err(Error::ApiUsageError(
+                "cannot flush partial pixels in repeated decoding mode",
+            ));
+        }
         let Some(profile) = self.codestream_parser.output_color_profile.as_ref() else {
             return Ok(false);
         };
