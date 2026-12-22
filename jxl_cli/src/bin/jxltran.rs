@@ -70,7 +70,7 @@ fn apply_file_format_options(
             "Input file is not a container file."
         );
         let (mut codestream, level) = extract_codestream(input_bytes)?;
-        if level == Some(ProfileLevel::Main10) {
+        if level == Some(ProfileLevel::Main10) || opt.modular_16bit_buffers == Some(0) {
             eprintln!("Warning: extracting raw codestream that is greater than level 5");
         }
         if let Some(v) = opt.modular_16bit_buffers {
@@ -124,4 +124,73 @@ fn main() -> Result<()> {
         .wrap_err_with(|| format!("Failed to write output file {:?}", opt.output))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt_with(
+        pack: bool,
+        level10: Option<u8>,
+        extract: bool,
+        modular_16bit_buffers: Option<u8>,
+    ) -> Opt {
+        Opt {
+            input: PathBuf::new(),
+            output: PathBuf::new(),
+            pack,
+            level10,
+            extract,
+            modular_16bit_buffers,
+        }
+    }
+
+    #[test]
+    fn test_16bit_buffers_cli_options() {
+        let container = include_bytes!("../../../jxl/tests/testdata/exif.jxl");
+        let (codestream, _) = extract_codestream(container).unwrap();
+
+        // --16-bit-buffers=0 on raw codestream implicitly packs with a Level 10 box.
+        let out = apply_file_format_options(
+            &codestream,
+            &opt_with(false, None, false, Some(0)),
+            JxlSignature::Codestream,
+        )
+        .unwrap();
+        assert_eq!(check_signature(&out), JxlSignature::Container);
+        assert_eq!(
+            extract_codestream(&out).unwrap().1,
+            Some(ProfileLevel::Main10)
+        );
+
+        // Explicit --level10=0 overrides the implicit Level 10 box when packing.
+        let out_no_jxll = apply_file_format_options(
+            &codestream,
+            &opt_with(false, Some(0), false, Some(0)),
+            JxlSignature::Codestream,
+        )
+        .unwrap();
+        assert_eq!(check_signature(&out_no_jxll), JxlSignature::Container);
+        assert_eq!(extract_codestream(&out_no_jxll).unwrap().1, None);
+
+        // --16-bit-buffers=1 on raw codestream keeps it as a raw codestream.
+        let out_raw = apply_file_format_options(
+            &codestream,
+            &opt_with(false, None, false, Some(1)),
+            JxlSignature::Codestream,
+        )
+        .unwrap();
+        assert_eq!(check_signature(&out_raw), JxlSignature::Codestream);
+
+        // --extract --16-bit-buffers=0 extracts and modifies the codestream.
+        let extracted = apply_file_format_options(
+            container,
+            &opt_with(false, None, true, Some(0)),
+            JxlSignature::Container,
+        )
+        .unwrap();
+        assert_eq!(check_signature(&extracted), JxlSignature::Codestream);
+        assert_ne!(extracted, codestream);
+    }
 }

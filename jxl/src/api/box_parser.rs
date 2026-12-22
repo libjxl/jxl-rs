@@ -1053,10 +1053,13 @@ pub fn extract_codestream(mut input_bytes: &[u8]) -> Result<(Vec<u8>, Option<Pro
     Ok((codestream, parser.container_level()))
 }
 
-fn patch_codestream_modular_16bit_buffers(
-    codestream: &[u8],
-    enabled: bool,
-) -> Result<(Vec<u8>, usize)> {
+fn try_clone_slice(data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new_with_capacity(data.len())?;
+    out.extend_from_slice(data);
+    Ok(out)
+}
+
+fn patch_codestream_modular_16bit_buffers(codestream: &[u8], enabled: bool) -> Result<Vec<u8>> {
     use crate::bit_reader::BitReader;
     use crate::headers::JxlHeader;
     use crate::headers::bit_depth::BitDepth;
@@ -1095,17 +1098,16 @@ fn patch_codestream_modular_16bit_buffers(
         let flag_bit_pos = br.total_bits_read();
         let current = br.read(1)? != 0;
 
-        let mut out = codestream.to_vec();
+        let mut out = try_clone_slice(codestream)?;
         if current != enabled {
             out[flag_bit_pos / 8] ^= 1u8 << (flag_bit_pos % 8);
-            return Ok((out, flag_bit_pos / 8 + 1));
         }
-        return Ok((out, 0));
+        return Ok(out);
     }
 
     // `all_default == true` implies `modular_16bit_buffers == true`.
     if enabled {
-        return Ok((codestream.to_vec(), 0));
+        return try_clone_slice(codestream);
     }
 
     // Expand `all_default = 1` (1 bit) into the explicit default ImageMetadata fields
@@ -1139,7 +1141,8 @@ fn patch_codestream_modular_16bit_buffers(
     let new_header_bytes = new_header_bits.div_ceil(8);
     let body = &codestream[old_body_byte_offset..];
 
-    let mut out = vec![0u8; new_header_bytes + body.len()];
+    let mut out = Vec::new_with_capacity(new_header_bytes + body.len())?;
+    out.resize(new_header_bytes, 0);
     let full_prefix_bytes = all_default_bit_pos / 8;
     out[..full_prefix_bytes].copy_from_slice(&codestream[..full_prefix_bytes]);
     let rem_prefix_bits = all_default_bit_pos % 8;
@@ -1161,23 +1164,20 @@ fn patch_codestream_modular_16bit_buffers(
         }
         dst_bit_pos += 1;
     }
-    out[new_header_bytes..].copy_from_slice(body);
-    Ok((out, old_body_byte_offset))
+    out.extend_from_slice(body);
+    Ok(out)
 }
 
 #[doc(hidden)]
 pub fn set_modular_16bit_buffers(input_bytes: &[u8], enabled: bool) -> Result<Vec<u8>> {
     match check_signature(input_bytes) {
-        JxlSignature::Codestream => {
-            Ok(patch_codestream_modular_16bit_buffers(input_bytes, enabled)?.0)
-        }
+        JxlSignature::Codestream => patch_codestream_modular_16bit_buffers(input_bytes, enabled),
         JxlSignature::Container => {
             let (codestream, level) = extract_codestream(input_bytes)?;
-            let (patched, modified_end_byte) =
-                patch_codestream_modular_16bit_buffers(&codestream, enabled)?;
+            let patched = patch_codestream_modular_16bit_buffers(&codestream, enabled)?;
             let need_jxll = !enabled && level != Some(ProfileLevel::Main10);
             if patched == codestream && !need_jxll {
-                return Ok(input_bytes.to_vec());
+                return try_clone_slice(input_bytes);
             }
 
             let len_diff = patched.len() - codestream.len();
@@ -1186,6 +1186,9 @@ pub fn set_modular_16bit_buffers(input_bytes: &[u8], enabled: bool) -> Result<Ve
             out.extend_from_slice(&CONTAINER_SIGNATURE);
             let mut pos = CONTAINER_SIGNATURE.len();
             let mut jxll_emitted = false;
+            let mut codestream_emitted = false;
+            let mut saw_jxlp = false;
+            let mut ftyp_ver_pos: Option<usize> = None;
 
             while pos < input_bytes.len() {
                 if pos + 8 > input_bytes.len() {
@@ -1228,6 +1231,9 @@ pub fn set_modular_16bit_buffers(input_bytes: &[u8], enabled: bool) -> Result<Ve
 
                 match &ty {
                     b"ftyp" => {
+                        if data.len() >= 8 {
+                            ftyp_ver_pos = Some(out.len() + header_len + 4);
+                        }
                         out.extend_from_slice(raw_box);
                         if need_jxll && level.is_none() {
                             out.extend_from_slice(&JXLL_LEVEL10_BOX);
@@ -1245,29 +1251,27 @@ pub fn set_modular_16bit_buffers(input_bytes: &[u8], enabled: bool) -> Result<Ve
                     b"jxlc" => {
                         append_box_header(b"jxlc", patched.len(), &mut out);
                         out.extend_from_slice(&patched);
+                        codestream_emitted = true;
                     }
                     b"jxlp" => {
-                        if data.len() < 4 {
-                            return Err(Error::InvalidBox);
-                        }
-                        let idx = u32::from_be_bytes(data[0..4].try_into().unwrap()) & 0x7fff_ffff;
-                        if idx == 0 {
-                            let orig_payload_len = data.len() - 4;
-                            if orig_payload_len < modified_end_byte {
-                                return Err(Error::InvalidBox);
-                            }
-                            let new_payload_len = orig_payload_len + len_diff;
-                            append_box_header(b"jxlp", 4 + new_payload_len, &mut out);
-                            out.extend_from_slice(&data[0..4]);
-                            out.extend_from_slice(&patched[..new_payload_len]);
-                        } else {
-                            out.extend_from_slice(raw_box);
+                        saw_jxlp = true;
+                        if !codestream_emitted {
+                            append_box_header(b"jxlc", patched.len(), &mut out);
+                            out.extend_from_slice(&patched);
+                            codestream_emitted = true;
                         }
                     }
                     _ => {
                         out.extend_from_slice(raw_box);
                     }
                 }
+            }
+
+            if saw_jxlp
+                && let Some(ver_pos) = ftyp_ver_pos
+                && out[ver_pos..ver_pos + 4] == 1u32.to_be_bytes()
+            {
+                out[ver_pos..ver_pos + 4].copy_from_slice(&0u32.to_be_bytes());
             }
 
             Ok(out)
@@ -1280,7 +1284,28 @@ pub fn set_modular_16bit_buffers(input_bytes: &[u8], enabled: bool) -> Result<Ve
 mod tests {
     use std::io::IoSliceMut;
 
-    use super::{BoxParser, CodestreamInput};
+    use super::{
+        BoxParser, CONTAINER_SIGNATURE, CodestreamInput, FTYP_BOX, JxlAuxBoxType, ProfileLevel,
+        append_box_header, extract_codestream, pack_codestream, set_modular_16bit_buffers,
+    };
+    use crate::api::{Event, JxlDecoder, JxlDecoderOptions};
+    use crate::bit_reader::BitReader;
+    use crate::headers::{FileHeader, JxlHeader};
+
+    fn decode_all_frames(data: &[u8]) {
+        let mut decoder = JxlDecoder::new(JxlDecoderOptions {
+            skip_preview: false,
+            ..Default::default()
+        });
+        let mut input = data;
+        loop {
+            match decoder.process(&mut input, None, None).unwrap() {
+                Event::BasicInfo | Event::FrameHeader | Event::FrameComplete { .. } => {}
+                Event::Complete => break,
+                Event::NeedMoreInput { .. } => panic!("unexpected NeedMoreInput on full input"),
+            }
+        }
+    }
 
     /// Regression: a zero-length skippable box must not leave the parser stuck at
     /// `SkippableBox(0)` when more container input is available.
@@ -1298,5 +1323,234 @@ mod tests {
 
         // All input should be consumed.
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn set_modular_16bit_buffers_codestream_all_default() {
+        let container = include_bytes!("../../tests/testdata/exif.jxl");
+        let (orig_cs, _) = extract_codestream(container).unwrap();
+        let orig_hdr = FileHeader::read(&mut BitReader::new(&orig_cs)).unwrap();
+        assert!(orig_hdr.image_metadata.modular_16bit_sufficient);
+
+        // Setting true on an all_default codestream is a no-op.
+        let unchanged = set_modular_16bit_buffers(&orig_cs, true).unwrap();
+        assert_eq!(unchanged, orig_cs);
+
+        // Setting false expands all_default and preserves all other header fields and frame data.
+        let cs_false = set_modular_16bit_buffers(&orig_cs, false).unwrap();
+        assert!(cs_false.len() > orig_cs.len());
+        let hdr_false = FileHeader::read(&mut BitReader::new(&cs_false)).unwrap();
+        assert!(!hdr_false.image_metadata.modular_16bit_sufficient);
+        assert_eq!(hdr_false.size.xsize(), orig_hdr.size.xsize());
+        assert_eq!(hdr_false.size.ysize(), orig_hdr.size.ysize());
+        assert_eq!(
+            hdr_false.image_metadata.bit_depth,
+            orig_hdr.image_metadata.bit_depth
+        );
+        assert_eq!(
+            hdr_false.image_metadata.xyb_encoded,
+            orig_hdr.image_metadata.xyb_encoded
+        );
+        assert_eq!(
+            hdr_false.image_metadata.extra_channel_info.len(),
+            orig_hdr.image_metadata.extra_channel_info.len()
+        );
+        // Pack as Level 10 and verify the codestream still decodes cleanly.
+        let packed_false = pack_codestream(&cs_false, 1).unwrap();
+        decode_all_frames(&packed_false);
+
+        // Flipping back to true modifies the single bit in place without changing length.
+        let cs_true = set_modular_16bit_buffers(&cs_false, true).unwrap();
+        assert_eq!(cs_true.len(), cs_false.len());
+        let hdr_true = FileHeader::read(&mut BitReader::new(&cs_true)).unwrap();
+        assert!(hdr_true.image_metadata.modular_16bit_sufficient);
+        decode_all_frames(&cs_true);
+    }
+
+    #[test]
+    fn set_modular_16bit_buffers_codestream_non_default() {
+        // Animation + extra fields => all_default is false.
+        let container = include_bytes!("../../tests/testdata/5_frames_numbered_jxli.jxl");
+        let (orig_cs, _) = extract_codestream(container).unwrap();
+        let orig_hdr = FileHeader::read(&mut BitReader::new(&orig_cs)).unwrap();
+        assert!(orig_hdr.image_metadata.animation.is_some());
+
+        let orig_flag = orig_hdr.image_metadata.modular_16bit_sufficient;
+        let flipped = set_modular_16bit_buffers(&orig_cs, !orig_flag).unwrap();
+        assert_eq!(flipped.len(), orig_cs.len());
+        let flipped_hdr = FileHeader::read(&mut BitReader::new(&flipped)).unwrap();
+        assert_eq!(
+            flipped_hdr.image_metadata.modular_16bit_sufficient,
+            !orig_flag
+        );
+        assert_eq!(flipped_hdr.size.xsize(), orig_hdr.size.xsize());
+        assert_eq!(flipped_hdr.size.ysize(), orig_hdr.size.ysize());
+        assert!(flipped_hdr.image_metadata.animation.is_some());
+
+        // Flipping back restores the exact original bytes.
+        let restored = set_modular_16bit_buffers(&flipped, orig_flag).unwrap();
+        assert_eq!(restored, orig_cs);
+    }
+
+    #[test]
+    fn set_modular_16bit_buffers_container_preserves_metadata_and_adds_jxll() {
+        for (data, is_brob, is_trailing_infinite) in [
+            (
+                &include_bytes!("../../tests/testdata/exif.jxl")[..],
+                false,
+                false,
+            ),
+            (
+                &include_bytes!("../../tests/testdata/exif_brob.jxl")[..],
+                true,
+                false,
+            ),
+            (
+                &include_bytes!("../../tests/testdata/exif_trailing_finite.jxl")[..],
+                false,
+                false,
+            ),
+            (
+                &include_bytes!("../../tests/testdata/exif_trailing_infinite.jxl")[..],
+                false,
+                true,
+            ),
+        ] {
+            let patched = set_modular_16bit_buffers(data, false).unwrap();
+            let (cs, level) = extract_codestream(&patched).unwrap();
+            assert_eq!(level, Some(ProfileLevel::Main10));
+            let hdr = FileHeader::read(&mut BitReader::new(&cs)).unwrap();
+            assert!(!hdr.image_metadata.modular_16bit_sufficient);
+            decode_all_frames(&patched);
+
+            // Verify Exif metadata is still present.
+            if !is_brob || cfg!(feature = "brotli") {
+                let mut parser = BoxParser::with_aux_boxes([JxlAuxBoxType::EXIF]);
+                parser.close_input();
+                let mut slice = patched.as_slice();
+                {
+                    let mut stream = CodestreamInput::new(&mut parser, &mut slice);
+                    let mut buf = [0u8; 1024];
+                    while stream.read(&mut [IoSliceMut::new(&mut buf)]).unwrap() > 0 {}
+                    stream.consume_trailing_data().unwrap();
+                }
+                if is_trailing_infinite {
+                    assert_eq!(
+                        parser.trailing_box().map(|b| b.ty),
+                        Some(JxlAuxBoxType::EXIF)
+                    );
+                } else {
+                    assert_eq!(parser.aux_boxes(JxlAuxBoxType::EXIF).len(), 1);
+                }
+            } else {
+                assert!(patched.windows(8).any(|w| w == b"brobExif"));
+            }
+        }
+
+        // Verify an existing jxll=5 box is upgraded in place to jxll=10 without duplicating it.
+        let (orig_cs, _) =
+            extract_codestream(include_bytes!("../../tests/testdata/exif.jxl")).unwrap();
+        let mut level5_container = Vec::new();
+        level5_container.extend_from_slice(&CONTAINER_SIGNATURE);
+        level5_container.extend_from_slice(&FTYP_BOX);
+        level5_container.extend_from_slice(&[0, 0, 0, 9, b'j', b'x', b'l', b'l', 5]);
+        append_box_header(b"jxlc", orig_cs.len(), &mut level5_container);
+        level5_container.extend_from_slice(&orig_cs);
+
+        let upgraded = set_modular_16bit_buffers(&level5_container, false).unwrap();
+        let (cs, level) = extract_codestream(&upgraded).unwrap();
+        assert_eq!(level, Some(ProfileLevel::Main10));
+        assert!(
+            !FileHeader::read(&mut BitReader::new(&cs))
+                .unwrap()
+                .image_metadata
+                .modular_16bit_sufficient
+        );
+        decode_all_frames(&upgraded);
+    }
+
+    #[test]
+    fn set_modular_16bit_buffers_merges_jxlp_into_jxlc() {
+        // Out-of-order jxlp container with ftyp minor_version == 1.
+        let ooo = include_bytes!("../../tests/testdata/empty_ooo_jxlp.jxl");
+        let patched_ooo = set_modular_16bit_buffers(ooo, false).unwrap();
+        // ftyp minor_version (bytes 24..28) should be normalized from 1 to 0.
+        assert_eq!(&patched_ooo[24..28], &0u32.to_be_bytes());
+        let (cs, level) = extract_codestream(&patched_ooo).unwrap();
+        assert_eq!(level, Some(ProfileLevel::Main10));
+        assert!(
+            !FileHeader::read(&mut BitReader::new(&cs))
+                .unwrap()
+                .image_metadata
+                .modular_16bit_sufficient
+        );
+
+        // Container with a tiny 2-byte jxlp #0, an Exif box in between, and jxlp #1 (last).
+        let (orig_cs, _) =
+            extract_codestream(include_bytes!("../../tests/testdata/exif.jxl")).unwrap();
+        let mut split_container = Vec::new();
+        split_container.extend_from_slice(&CONTAINER_SIGNATURE);
+        split_container.extend_from_slice(&FTYP_BOX);
+        append_box_header(b"jxlp", 4 + 2, &mut split_container);
+        split_container.extend_from_slice(&0u32.to_be_bytes());
+        split_container.extend_from_slice(&orig_cs[..2]);
+        let fake_exif = b"\0\0\0\0exifdata";
+        append_box_header(b"Exif", fake_exif.len(), &mut split_container);
+        split_container.extend_from_slice(fake_exif);
+        append_box_header(b"jxlp", 4 + orig_cs.len() - 2, &mut split_container);
+        split_container.extend_from_slice(&(0x8000_0001u32).to_be_bytes());
+        split_container.extend_from_slice(&orig_cs[2..]);
+
+        let patched_split = set_modular_16bit_buffers(&split_container, false).unwrap();
+        let (split_cs, split_level) = extract_codestream(&patched_split).unwrap();
+        assert_eq!(split_level, Some(ProfileLevel::Main10));
+        assert!(
+            !FileHeader::read(&mut BitReader::new(&split_cs))
+                .unwrap()
+                .image_metadata
+                .modular_16bit_sufficient
+        );
+        decode_all_frames(&patched_split);
+
+        // Verify the Exif box was preserved even though jxlp boxes were merged into jxlc.
+        let mut parser = BoxParser::with_aux_boxes([JxlAuxBoxType::EXIF]);
+        parser.close_input();
+        let mut slice = patched_split.as_slice();
+        {
+            let mut stream = CodestreamInput::new(&mut parser, &mut slice);
+            let mut buf = [0u8; 1024];
+            while stream.read(&mut [IoSliceMut::new(&mut buf)]).unwrap() > 0 {}
+            stream.consume_trailing_data().unwrap();
+        }
+        assert_eq!(parser.aux_boxes(JxlAuxBoxType::EXIF).len(), 1);
+    }
+
+    #[test]
+    fn extract_codestream_rejects_truncated_containers() {
+        let exif = include_bytes!("../../tests/testdata/exif.jxl");
+        let (orig_cs, _) = extract_codestream(exif).unwrap();
+
+        // Finite jxlc box truncated before its declared length.
+        assert!(extract_codestream(&exif[..exif.len() - 5]).is_err());
+
+        // Single non-final jxlp box without is_last bit set.
+        let mut incomplete_jxlp = Vec::new();
+        incomplete_jxlp.extend_from_slice(&CONTAINER_SIGNATURE);
+        incomplete_jxlp.extend_from_slice(&FTYP_BOX);
+        append_box_header(b"jxlp", 4 + orig_cs.len(), &mut incomplete_jxlp);
+        incomplete_jxlp.extend_from_slice(&0u32.to_be_bytes());
+        incomplete_jxlp.extend_from_slice(&orig_cs);
+        assert!(extract_codestream(&incomplete_jxlp).is_err());
+
+        // Out-of-order jxlp #1 (is_last) without jxlp #0.
+        let mut orphaned_ooo = Vec::new();
+        orphaned_ooo.extend_from_slice(&CONTAINER_SIGNATURE);
+        let mut ftyp_v1 = FTYP_BOX;
+        ftyp_v1[12..16].copy_from_slice(&1u32.to_be_bytes());
+        orphaned_ooo.extend_from_slice(&ftyp_v1);
+        append_box_header(b"jxlp", 4 + orig_cs.len(), &mut orphaned_ooo);
+        orphaned_ooo.extend_from_slice(&0x8000_0001u32.to_be_bytes());
+        orphaned_ooo.extend_from_slice(&orig_cs);
+        assert!(extract_codestream(&orphaned_ooo).is_err());
     }
 }
