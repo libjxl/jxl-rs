@@ -34,7 +34,7 @@ const LOG2_NUM_QUANT_MODES: usize = 3;
 
 #[derive(Debug)]
 pub struct DctQuantWeightParams {
-    params: [[f32; Self::MAX_DISTANCE_BANDS]; 3],
+    params: Box<[[f32; Self::MAX_DISTANCE_BANDS]; 3]>,
     num_bands: usize,
 }
 impl DctQuantWeightParams {
@@ -44,7 +44,7 @@ impl DctQuantWeightParams {
     #[inline(never)]
     pub fn from_array<const N: usize>(values: &[[f32; N]; 3]) -> Self {
         let mut result = Self {
-            params: [[0.0; Self::MAX_DISTANCE_BANDS]; 3],
+            params: Box::new([[0.0; Self::MAX_DISTANCE_BANDS]; 3]),
             num_bands: N,
         };
         for (params, values) in result.params.iter_mut().zip(values) {
@@ -56,7 +56,7 @@ impl DctQuantWeightParams {
     #[inline(never)]
     pub fn decode(br: &mut BitReader) -> Result<Self> {
         let num_bands = br.read(Self::LOG2_MAX_DISTANCE_BANDS)? as usize + 1;
-        let mut params = [[0.0; Self::MAX_DISTANCE_BANDS]; 3];
+        let mut params = Box::new([[0.0; Self::MAX_DISTANCE_BANDS]; 3]);
         for row in params.iter_mut() {
             for item in row[..num_bands].iter_mut() {
                 *item = f32::from(f16::from_bits(br.read(16)? as u16));
@@ -894,6 +894,7 @@ impl DequantMatrices {
 
     /// Compute a single quant table from an encoding.
     /// Returns the computed weights as a boxed slice for all 3 channels.
+    #[inline(never)]
     fn compute_table(encoding: &QuantEncoding, table_idx: usize) -> Result<Box<[f32]>> {
         let wrows = 8 * Self::REQUIRED_SIZE_X[table_idx];
         let wcols = 8 * Self::REQUIRED_SIZE_Y[table_idx];

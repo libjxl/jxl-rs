@@ -56,7 +56,7 @@ fn compute_row_kernel<D: SimdDescriptor>(
         let delta_x_vec = (ox_vec + D::F32Vec::splat(d, 0.5)) * D::F32Vec::splat(d, inv_fx)
             - D::F32Vec::splat(d, 0.5);
 
-        let mut subk_weights = [D::F32Vec::zero(d); 25];
+        let chunk_offset = chunk_idx * 25 * lanes;
         let mut sum_vec = D::F32Vec::zero(d);
 
         for ty in 0..5 {
@@ -66,16 +66,15 @@ fn compute_row_kernel<D: SimdDescriptor>(
                 let px_vec = D::F32Vec::splat(d, tx as f32 - 2.0) - delta_x_vec;
                 let r2_vec = px_vec.mul_add(px_vec, py2_vec);
                 let w_vec = fast_jinc_windowed_sq_simd(d, r2_vec);
-                subk_weights[ty * 5 + tx] = w_vec;
+                w_vec.store(&mut kernel_storage[chunk_offset + (ty * 5 + tx) * lanes..]);
                 sum_vec += w_vec;
             }
         }
 
         let inv_sum_vec = D::F32Vec::splat(d, 1.0) / sum_vec;
-        let chunk_offset = chunk_idx * 25 * lanes;
-        for (tap, w_vec) in subk_weights.iter().enumerate() {
-            let norm_w = *w_vec * inv_sum_vec;
-            norm_w.store(&mut kernel_storage[chunk_offset + tap * lanes..]);
+        for tap in 0..25 {
+            let slot = &mut kernel_storage[chunk_offset + tap * lanes..];
+            (D::F32Vec::load(d, slot) * inv_sum_vec).store(slot);
         }
     }
 }
@@ -113,6 +112,7 @@ pub struct SmoothUpsampleScratch {
     out_buf: Vec<i32>,
     kernel_storage: Vec<f32>,
     row_float: Vec<f32>,
+    small_dynamic_weights: Vec<[f32; 25]>,
 }
 
 impl SmoothUpsampleScratch {
@@ -196,11 +196,11 @@ fn process_row_large<D: SimdDescriptor>(
 
     for ix in 0..in_xs {
         let base_x = ix * fx;
-        let mut c = [D::F32Vec::zero(d); 25];
+        let mut c = [0.0f32; 25];
         for ty in 0..5 {
             let row = &buffer[ty][ix..];
             for tx in 0..5 {
-                c[ty * 5 + tx] = D::F32Vec::splat(d, row[tx]);
+                c[ty * 5 + tx] = row[tx];
             }
         }
 
@@ -210,9 +210,9 @@ fn process_row_large<D: SimdDescriptor>(
             let ox_base = ox_chunk * lanes;
             let chunk_offset = ox_chunk * 25 * lanes;
             let mut out_vec = D::F32Vec::zero(d);
-            for tap in 0..25 {
+            for (tap, &val) in c.iter().enumerate() {
                 let w_vec = D::F32Vec::load(d, &kernel_storage[chunk_offset + tap * lanes..]);
-                out_vec = c[tap].mul_add(w_vec, out_vec);
+                out_vec = D::F32Vec::splat(d, val).mul_add(w_vec, out_vec);
             }
             out_vec.store(&mut row_float[base_x + ox_base..]);
         }
@@ -309,10 +309,11 @@ fn smooth_upsample_simd_impl<D: SimdDescriptor>(
     let small_kernel = if is_small {
         Some(get_small_squeeze_kernel(shift_diff))
     } else {
+        if fx <= 8 {
+            scratch.small_dynamic_weights.resize(fx, [0.0f32; 25]);
+        }
         None
     };
-
-    let mut small_dynamic_weights = [[0.0f32; 25]; 8];
 
     for iy_center in 0..in_ys {
         let yg = (row_offset + iy_center) as isize + 2;
@@ -335,11 +336,11 @@ fn smooth_upsample_simd_impl<D: SimdDescriptor>(
                 let row_weights: &[[f32; 25]] = if let Some(k) = small_kernel {
                     &k[oy * fx..(oy + 1) * fx]
                 } else {
-                    for (ox, w) in small_dynamic_weights.iter_mut().enumerate().take(fx) {
+                    for (ox, w) in scratch.small_dynamic_weights.iter_mut().enumerate() {
                         let delta_x = (ox as f32 + 0.5) / (fx as f32) - 0.5;
                         *w = compute_jinc_subkernel(delta_x, delta_y);
                     }
-                    &small_dynamic_weights[..fx]
+                    &scratch.small_dynamic_weights
                 };
 
                 match fx {
