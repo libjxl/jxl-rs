@@ -197,74 +197,37 @@ impl F32SimdVec for F32VecNeon {
             dest: &mut [f32],
         ) {
             assert!(dest.len() >= 8 * F32VecNeon::LEN);
-            // NEON doesn't have vst8, so we use manual interleaving
-            // For 4-wide vectors, output is 32 elements: [a0,b0,c0,d0,e0,f0,g0,h0, a1,...]
+            // NEON doesn't have vst8; perform two independent 4x4 transposes (16 permutes,
+            // depth 2) to produce [a0..d0], [e0..h0], [a1..d1], [e1..h1], ...
+            let ab0 = vreinterpretq_f64_f32(vtrn1q_f32(a, b));
+            let ab1 = vreinterpretq_f64_f32(vtrn2q_f32(a, b));
+            let cd0 = vreinterpretq_f64_f32(vtrn1q_f32(c, d));
+            let cd1 = vreinterpretq_f64_f32(vtrn2q_f32(c, d));
+            let ef0 = vreinterpretq_f64_f32(vtrn1q_f32(e, f));
+            let ef1 = vreinterpretq_f64_f32(vtrn2q_f32(e, f));
+            let gh0 = vreinterpretq_f64_f32(vtrn1q_f32(g, h));
+            let gh1 = vreinterpretq_f64_f32(vtrn2q_f32(g, h));
 
-            // Use zip to interleave pairs
-            let ae_lo = vzip1q_f32(a, e); // [a0, e0, a1, e1]
-            let ae_hi = vzip2q_f32(a, e); // [a2, e2, a3, e3]
-            let bf_lo = vzip1q_f32(b, f);
-            let bf_hi = vzip2q_f32(b, f);
-            let cg_lo = vzip1q_f32(c, g);
-            let cg_hi = vzip2q_f32(c, g);
-            let dh_lo = vzip1q_f32(d, h);
-            let dh_hi = vzip2q_f32(d, h);
-
-            // Now interleave ae with bf, and cg with dh
-            let aebf_0 = vzip1q_f32(ae_lo, bf_lo); // [a0, b0, e0, f0]
-            let aebf_1 = vzip2q_f32(ae_lo, bf_lo); // [a1, b1, e1, f1]
-            let aebf_2 = vzip1q_f32(ae_hi, bf_hi);
-            let aebf_3 = vzip2q_f32(ae_hi, bf_hi);
-            let cgdh_0 = vzip1q_f32(cg_lo, dh_lo); // [c0, d0, g0, h0]
-            let cgdh_1 = vzip2q_f32(cg_lo, dh_lo);
-            let cgdh_2 = vzip1q_f32(cg_hi, dh_hi);
-            let cgdh_3 = vzip2q_f32(cg_hi, dh_hi);
-
-            // Final interleave to get [a0,b0,c0,d0,e0,f0,g0,h0]
-            let out0 = vreinterpretq_f32_f64(vzip1q_f64(
-                vreinterpretq_f64_f32(aebf_0),
-                vreinterpretq_f64_f32(cgdh_0),
-            ));
-            let out1 = vreinterpretq_f32_f64(vzip2q_f64(
-                vreinterpretq_f64_f32(aebf_0),
-                vreinterpretq_f64_f32(cgdh_0),
-            ));
-            let out2 = vreinterpretq_f32_f64(vzip1q_f64(
-                vreinterpretq_f64_f32(aebf_1),
-                vreinterpretq_f64_f32(cgdh_1),
-            ));
-            let out3 = vreinterpretq_f32_f64(vzip2q_f64(
-                vreinterpretq_f64_f32(aebf_1),
-                vreinterpretq_f64_f32(cgdh_1),
-            ));
-            let out4 = vreinterpretq_f32_f64(vzip1q_f64(
-                vreinterpretq_f64_f32(aebf_2),
-                vreinterpretq_f64_f32(cgdh_2),
-            ));
-            let out5 = vreinterpretq_f32_f64(vzip2q_f64(
-                vreinterpretq_f64_f32(aebf_2),
-                vreinterpretq_f64_f32(cgdh_2),
-            ));
-            let out6 = vreinterpretq_f32_f64(vzip1q_f64(
-                vreinterpretq_f64_f32(aebf_3),
-                vreinterpretq_f64_f32(cgdh_3),
-            ));
-            let out7 = vreinterpretq_f32_f64(vzip2q_f64(
-                vreinterpretq_f64_f32(aebf_3),
-                vreinterpretq_f64_f32(cgdh_3),
-            ));
+            let abcd_0 = vreinterpretq_f32_f64(vzip1q_f64(ab0, cd0));
+            let abcd_1 = vreinterpretq_f32_f64(vzip1q_f64(ab1, cd1));
+            let abcd_2 = vreinterpretq_f32_f64(vzip2q_f64(ab0, cd0));
+            let abcd_3 = vreinterpretq_f32_f64(vzip2q_f64(ab1, cd1));
+            let efgh_0 = vreinterpretq_f32_f64(vzip1q_f64(ef0, gh0));
+            let efgh_1 = vreinterpretq_f32_f64(vzip1q_f64(ef1, gh1));
+            let efgh_2 = vreinterpretq_f32_f64(vzip2q_f64(ef0, gh0));
+            let efgh_3 = vreinterpretq_f32_f64(vzip2q_f64(ef1, gh1));
 
             // SAFETY: we just checked that dest has enough space.
             unsafe {
                 let ptr = dest.as_mut_ptr();
-                vst1q_f32(ptr, out0);
-                vst1q_f32(ptr.add(4), out1);
-                vst1q_f32(ptr.add(8), out2);
-                vst1q_f32(ptr.add(12), out3);
-                vst1q_f32(ptr.add(16), out4);
-                vst1q_f32(ptr.add(20), out5);
-                vst1q_f32(ptr.add(24), out6);
-                vst1q_f32(ptr.add(28), out7);
+                vst1q_f32(ptr, abcd_0);
+                vst1q_f32(ptr.add(4), efgh_0);
+                vst1q_f32(ptr.add(8), abcd_1);
+                vst1q_f32(ptr.add(12), efgh_1);
+                vst1q_f32(ptr.add(16), abcd_2);
+                vst1q_f32(ptr.add(20), efgh_2);
+                vst1q_f32(ptr.add(24), abcd_3);
+                vst1q_f32(ptr.add(28), efgh_3);
             }
         }
 
@@ -393,11 +356,11 @@ impl F32SimdVec for F32VecNeon {
         }
 
         fn max(this: F32VecNeon, other: F32VecNeon) -> F32VecNeon {
-            F32VecNeon(vmaxq_f32(this.0, other.0), this.1)
+            F32VecNeon(vmaxnmq_f32(this.0, other.0), this.1)
         }
 
         fn min(this: F32VecNeon, other: F32VecNeon) -> F32VecNeon {
-            F32VecNeon(vminq_f32(this.0, other.0), this.1)
+            F32VecNeon(vminnmq_f32(this.0, other.0), this.1)
         }
 
         fn gt(this: F32VecNeon, other: F32VecNeon) -> MaskNeon {
@@ -414,10 +377,8 @@ impl F32SimdVec for F32VecNeon {
 
         fn round_store_u8(this: F32VecNeon, dest: &mut [u8]) {
             assert!(dest.len() >= F32VecNeon::LEN);
-            // Round to nearest integer
-            let rounded = vrndnq_f32(this.0);
-            // Convert to i32, then to u16, then to u8
-            let i32s = vcvtq_s32_f32(rounded);
+            // Fused round-to-nearest-even and convert to i32 (fcvtns), then narrow to u16 and u8.
+            let i32s = vcvtnq_s32_f32(this.0);
             let u16s = vqmovun_s32(i32s);
             let u8s = vqmovn_u16(vcombine_u16(u16s, u16s));
             // Store lower 4 bytes
@@ -429,10 +390,8 @@ impl F32SimdVec for F32VecNeon {
 
         fn round_store_u16(this: F32VecNeon, dest: &mut [u16]) {
             assert!(dest.len() >= F32VecNeon::LEN);
-            // Round to nearest integer
-            let rounded = vrndnq_f32(this.0);
-            // Convert to i32, then to u16
-            let i32s = vcvtq_s32_f32(rounded);
+            // Fused round-to-nearest-even and convert to i32 (fcvtns), then narrow to u16.
+            let i32s = vcvtnq_s32_f32(this.0);
             let u16s = vqmovun_s32(i32s);
             // Store 4 u16s (8 bytes)
             // SAFETY: we checked dest has enough space. vst1_u16 supports unaligned stores.
@@ -452,7 +411,7 @@ impl F32SimdVec for F32VecNeon {
                 std::arch::asm!(
                     "fcvtn {out:v}.4h, {inp:v}.4s",
                     inp = in(vreg) this.0,
-                    out = out(vreg) f16_bits,
+                    out = lateout(vreg) f16_bits,
                     options(pure, nomem, nostack),
                 );
                 vst1_u16(dest.as_mut_ptr(), f16_bits);
@@ -462,22 +421,28 @@ impl F32SimdVec for F32VecNeon {
 
     #[inline(always)]
     fn load_f16_bits(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // Use inline asm because Rust stdarch incorrectly requires fp16 target feature
-        // for vcvt_f32_f16 (fixed in https://github.com/rust-lang/stdarch/pull/1978)
-        let result: float32x4_t;
-        // SAFETY: NEON is available (guaranteed by descriptor), mem has enough space.
-        // vld1_u16 supports unaligned loads.
-        unsafe {
-            let f16_bits = vld1_u16(mem.as_ptr());
-            std::arch::asm!(
-                "fcvtl {out:v}.4s, {inp:v}.4h",
-                inp = in(vreg) f16_bits,
-                out = out(vreg) result,
-                options(pure, nomem, nostack),
-            );
+        #[target_feature(enable = "neon")]
+        #[inline]
+        fn load_f16_bits_impl(d: NeonDescriptor, mem: &[u16]) -> F32VecNeon {
+            assert!(mem.len() >= F32VecNeon::LEN);
+            // Use inline asm because Rust stdarch incorrectly requires fp16 target feature
+            // for vcvt_f32_f16 (fixed in https://github.com/rust-lang/stdarch/pull/1978)
+            let result: float32x4_t;
+            // SAFETY: NEON is available (guaranteed by descriptor), mem has enough space.
+            // vld1_u16 supports unaligned loads.
+            unsafe {
+                let f16_bits = vld1_u16(mem.as_ptr());
+                std::arch::asm!(
+                    "fcvtl {out:v}.4s, {inp:v}.4h",
+                    inp = in(vreg) f16_bits,
+                    out = lateout(vreg) result,
+                    options(pure, nomem, nostack),
+                );
+            }
+            F32VecNeon(result, d)
         }
-        F32VecNeon(result, d)
+        // SAFETY: NEON is available from the safety invariant on `d`.
+        unsafe { load_f16_bits_impl(d, mem) }
     }
 
     #[inline(always)]
@@ -1477,7 +1442,8 @@ impl SimdMask for MaskNeon {
         }
 
         fn all(this: MaskNeon) -> bool {
-            vminvq_u32(this.0) == u32::MAX
+            let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u32(this.0));
+            vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed)) == u64::MAX
         }
     }
 }
@@ -1525,7 +1491,8 @@ impl SimdMask16 for Mask16Neon {
         }
 
         fn all(this: Mask16Neon) -> bool {
-            vminvq_u16(this.0) == u16::MAX
+            let narrowed = vshrn_n_u16::<4>(this.0);
+            vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed)) == u64::MAX
         }
     }
 }
