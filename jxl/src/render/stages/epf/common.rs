@@ -43,7 +43,7 @@ pub(super) fn prepare_sad_mul_storage(x: usize, y: usize, sm: f32, bsm: f32) -> 
 }
 
 #[inline(always)]
-pub(super) fn get_sigma_from_row<D: SimdDescriptor>(
+fn get_sigma_from_row<D: SimdDescriptor>(
     d: D,
     x: usize,
     xpos_mod: usize,
@@ -91,18 +91,16 @@ pub(super) fn get_sigma_from_row<D: SimdDescriptor>(
 
 /// Shared outer row-chunk driver for EPF stages 0, 1, and 2.
 ///
-/// Processes SADs channel-by-channel (`0`, `1`, `2`) and then accumulates weighted outputs
-/// one channel at a time, so only a single channel's neighborhood pixels are live in SIMD
-/// registers at any point.
+/// Handles `row_sigma` bounds, `sad_mul` loading, the `MIN_SIGMA` fast bypass, and final
+/// masked output stores, delegating per-chunk neighborhood filtering to `filter_chunk`.
 #[inline(always)]
-#[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
-pub(super) fn epf_process_row_chunk<
+#[allow(clippy::too_many_arguments)]
+pub(super) fn epf_for_each_chunk<
     D: SimdDescriptor,
     const STEP: u8,
     const BORDER: u8,
     const ROWS: usize,
     const RADIUS: usize,
-    const N: usize,
 >(
     d: D,
     stage: &EpfStage<STEP, BORDER>,
@@ -112,8 +110,11 @@ pub(super) fn epf_process_row_chunk<
     sad_mul_storage: &[f32; 24],
     input_rows: &Channels<f32>,
     output_rows: &mut ChannelsMut<f32>,
-    offsets: [(isize, isize); N],
-    channel_sads: impl Fn(&ChannelsView<f32, 1, ROWS, RADIUS>) -> [D::F32Vec; N],
+    filter_chunk: impl Fn(
+        &ChannelsView<f32, 3, ROWS, RADIUS>,
+        [D::F32Vec; 3],
+        D::F32Vec,
+    ) -> [D::F32Vec; 3],
 ) {
     const { assert!(ROWS == 2 * RADIUS + 1) };
     const { assert!(D::F32Vec::LEN <= 16) };
@@ -139,8 +140,6 @@ pub(super) fn epf_process_row_chunk<
         D::F32Vec::splat(d, stage.channel_scale[1]),
         D::F32Vec::splat(d, stage.channel_scale[2]),
     ];
-    let c_one = D::F32Vec::splat(d, 1.0);
-    let c_zero = D::F32Vec::splat(d, 0.0);
     let min_sigma = D::F32Vec::splat(d, MIN_SIGMA);
 
     for_each_chunk(
@@ -161,6 +160,66 @@ pub(super) fn epf_process_row_chunk<
                 return;
             }
 
+            let out = filter_chunk(inv, scales, sigma * sad_mul);
+            outv.store::<_, 0>(
+                d,
+                0,
+                sigma_mask.if_then_else_f32(inv.load::<_, 0>(d, 0, 0), out[0]),
+            );
+            outv.store::<_, 1>(
+                d,
+                0,
+                sigma_mask.if_then_else_f32(inv.load::<_, 1>(d, 0, 0), out[1]),
+            );
+            outv.store::<_, 2>(
+                d,
+                0,
+                sigma_mask.if_then_else_f32(inv.load::<_, 2>(d, 0, 0), out[2]),
+            );
+        },
+    );
+}
+
+/// Shared single-pass row-chunk driver for EPF stages 1 and 2.
+///
+/// Processes SADs channel-by-channel (`0`, `1`, `2`) and then accumulates weighted outputs
+/// one channel at a time, so only a single channel's neighborhood pixels are live in SIMD
+/// registers at any point.
+#[inline(always)]
+#[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+pub(super) fn epf_process_row_chunk<
+    D: SimdDescriptor,
+    const STEP: u8,
+    const BORDER: u8,
+    const ROWS: usize,
+    const RADIUS: usize,
+    const N: usize,
+>(
+    d: D,
+    stage: &EpfStage<STEP, BORDER>,
+    xpos: usize,
+    xsize: usize,
+    row_sigma: &[f32],
+    sad_mul_storage: &[f32; 24],
+    input_rows: &Channels<f32>,
+    output_rows: &mut ChannelsMut<f32>,
+    offsets: [(isize, isize); N],
+    channel_sads: impl Fn(&ChannelsView<f32, 1, ROWS, RADIUS>) -> [D::F32Vec; N],
+) {
+    let c_one = D::F32Vec::splat(d, 1.0);
+    let c_zero = D::F32Vec::splat(d, 0.0);
+
+    epf_for_each_chunk::<D, STEP, BORDER, ROWS, RADIUS>(
+        d,
+        stage,
+        xpos,
+        xsize,
+        row_sigma,
+        sad_mul_storage,
+        input_rows,
+        output_rows,
+        #[inline(always)]
+        |inv, scales, inv_sigma| {
             let mut sads = channel_sads(&inv.select_channel::<0>());
             for i in 0..N {
                 sads[i] *= scales[0];
@@ -176,7 +235,6 @@ pub(super) fn epf_process_row_chunk<
                 sads[i] = sads2[i].mul_add(scales[2], sads[i]);
             }
 
-            let inv_sigma = sigma * sad_mul;
             let mut w = c_one;
             for i in 0..N {
                 let weight = sads[i].mul_add(inv_sigma, c_one).max(c_zero);
@@ -188,18 +246,18 @@ pub(super) fn epf_process_row_chunk<
 
             macro_rules! accumulate_channel {
                 ($c:literal) => {{
-                    let cc = inv.load::<_, $c>(d, 0, 0);
-                    let mut acc = cc;
+                    let mut acc = inv.load::<_, $c>(d, 0, 0);
                     for i in 0..N {
                         let (dr, dc) = offsets[i];
                         acc = inv.load::<_, $c>(d, dr, dc).mul_add(weights[i], acc);
                     }
-                    outv.store::<_, $c>(d, 0, sigma_mask.if_then_else_f32(cc, acc * inv_w));
+                    acc * inv_w
                 }};
             }
-            accumulate_channel!(2);
-            accumulate_channel!(0);
-            accumulate_channel!(1);
+            let out2 = accumulate_channel!(2);
+            let out0 = accumulate_channel!(0);
+            let out1 = accumulate_channel!(1);
+            [out0, out1, out2]
         },
     );
 }
