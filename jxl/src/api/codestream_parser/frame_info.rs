@@ -609,24 +609,6 @@ impl FrameInfo {
             return Ok(None);
         }
 
-        self.process_multi_group_sections(
-            borrowed,
-            output_buffers,
-            output_profile,
-            pixel_format,
-            parallel_runner,
-        )
-    }
-
-    #[inline(never)]
-    fn process_multi_group_sections(
-        &mut self,
-        borrowed: Option<&[u8]>,
-        output_buffers: Option<&mut [JxlOutputBuffer<'_>]>,
-        output_profile: &JxlColorProfile,
-        pixel_format: &JxlPixelFormat,
-        parallel_runner: &mut dyn JxlParallelRunner,
-    ) -> Result<Option<usize>> {
         let mut b_lf_global: Option<&[u8]> = None;
         let mut b_lf: Vec<(usize, &[u8])> = Vec::new();
         let mut b_hf_global: Option<&[u8]> = None;
@@ -740,29 +722,6 @@ impl FrameInfo {
             return Ok(data_for_next_section);
         }
 
-        self.decode_ready_hf_groups(
-            &b_hf,
-            num_passes,
-            output_buffers,
-            output_profile,
-            pixel_format,
-            parallel_runner,
-        )?;
-
-        Ok(data_for_next_section)
-    }
-
-    #[inline(never)]
-    fn decode_ready_hf_groups(
-        &mut self,
-        b_hf: &[Option<&[u8]>],
-        num_passes: usize,
-        mut output_buffers: Option<&mut [JxlOutputBuffer<'_>]>,
-        output_profile: &JxlColorProfile,
-        pixel_format: &JxlPixelFormat,
-        parallel_runner: &mut dyn JxlParallelRunner,
-    ) -> Result<()> {
-        let frame = self.frame.as_mut().unwrap();
         let mut group_readers = vec![];
         let mut processed_groups = vec![];
 
@@ -825,7 +784,7 @@ impl FrameInfo {
             }
         }
 
-        Ok(())
+        Ok(data_for_next_section)
     }
 
     pub fn do_flush(
