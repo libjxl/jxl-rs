@@ -18,6 +18,7 @@ use crate::image::{Image, ImageDataType, JxlOutputBuffer, Rect};
 #[allow(clippy::type_complexity)]
 pub struct DecodeParams<'a, T: ImageDataType = f32> {
     pub chunk_size: usize,
+    pub next_chunk_size: Option<&'a mut dyn FnMut() -> usize>,
     pub use_simple_pipeline: bool,
     pub use_callback: bool,
     pub do_flush: bool,
@@ -37,6 +38,7 @@ impl<'a, T: ImageDataType> Default for DecodeParams<'a, T> {
     fn default() -> Self {
         Self {
             chunk_size: usize::MAX,
+            next_chunk_size: None,
             use_simple_pipeline: false,
             use_callback: false,
             do_flush: false,
@@ -90,6 +92,7 @@ pub fn decode<'a, T: ImageDataType>(
     let original_input_len = input.len();
     let mut chunk_input = &input[0..0];
     let chunk_size = params.chunk_size;
+    let mut next_chunk_size = params.next_chunk_size;
     let do_flush = params.do_flush;
     let mut flush_callback = params.flush_callback;
     let allow_partial = params.allow_partial;
@@ -122,7 +125,8 @@ pub fn decode<'a, T: ImageDataType>(
     let mut buffers: Option<Vec<Image<T>>> = None;
 
     loop {
-        chunk_input = &input[..(chunk_input.len().saturating_add(chunk_size)).min(input.len())];
+        let step = next_chunk_size.as_mut().map_or(chunk_size, |f| f());
+        chunk_input = &input[..(chunk_input.len().saturating_add(step)).min(input.len())];
         let available_before = chunk_input.len();
         let mut out_bufs = buffers.as_deref_mut().map(|bufs| {
             let mut out = as_output_buffers(bufs);
