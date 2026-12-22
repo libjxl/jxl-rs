@@ -171,8 +171,8 @@ impl DecoderState {
         level5_limits: bool,
         downsampling_shift: u8,
         output_viewport: Rect,
-    ) -> Self {
-        Self {
+    ) -> Box<Self> {
+        Box::new(Self {
             file_header,
             reference_frames: Arc::new([None, None, None, None]),
             lf_frames: std::array::from_fn(|_| None),
@@ -191,7 +191,7 @@ impl DecoderState {
             level5_limits,
             sample_limit: options.sample_limit,
             lf_frame_was_rendered: false,
-        }
+        })
     }
 
     pub(crate) fn bit_reader<'a>(&self, data: &'a [u8]) -> crate::bit_reader::BitReader<'a> {
@@ -354,7 +354,7 @@ pub struct Frame {
     pub(super) hf_global: Option<HfGlobalState>,
     pub(super) lf_image: Option<[Image<f32>; 3]>,
     pub(super) hf_meta: Option<HfMetadata>,
-    pub(super) decoder_state: DecoderState,
+    pub(super) decoder_state: Box<DecoderState>,
     #[cfg(test)]
     use_simple_pipeline: bool,
     #[cfg(test)]
@@ -522,7 +522,7 @@ impl Frame {
         Ok(())
     }
 
-    pub fn finalize(mut self: Box<Self>) -> Result<DecoderState> {
+    pub fn finalize(mut self: Box<Self>) -> Result<Box<DecoderState>> {
         // First, drop the render pipeline to ensure that no other references to the reference
         // frames are around.
         self.render_pipeline = None;

@@ -199,7 +199,7 @@ impl Frame {
     pub fn from_header_and_toc(
         frame_header: FrameHeader,
         toc: Toc,
-        mut decoder_state: DecoderState,
+        mut decoder_state: Box<DecoderState>,
         frame_counters: (usize, usize),
         buffer_recycler: Arc<BufferRecycler>,
     ) -> Result<Box<Self>> {
