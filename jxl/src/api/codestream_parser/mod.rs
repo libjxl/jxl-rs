@@ -507,8 +507,16 @@ impl CodestreamParser {
                         let out = (process_mode == ProcessMode::Process)
                             .then_some(output_buffers.as_deref_mut())
                             .flatten();
-                        let res = if let Some(needed) = self.frame_info.remaining_bytes_needed()
-                            && needed > 0
+                        let needed = self.frame_info.remaining_bytes_needed();
+                        let res = if needed == Some(0) {
+                            self.frame_info.process_sections(
+                                None,
+                                out,
+                                self.output_color_profile.as_ref().unwrap(),
+                                self.pixel_format.as_ref().unwrap(),
+                                parallel_runner,
+                            )
+                        } else if let Some(needed) = needed
                             && let Some(borrowed) = input.peek_contiguous(needed)?
                         {
                             let res = self.frame_info.process_sections(
@@ -518,9 +526,11 @@ impl CodestreamParser {
                                 self.pixel_format.as_ref().unwrap(),
                                 parallel_runner,
                             );
-                            let skipped = input.skip(needed)?;
-                            debug_assert_eq!(skipped, needed);
-                            self.local_buffer.mark_consumed(skipped as u64);
+                            if res.is_ok() {
+                                let skipped = input.skip(needed)?;
+                                debug_assert_eq!(skipped, needed);
+                                self.local_buffer.mark_consumed(skipped as u64);
+                            }
                             res
                         } else {
                             self.frame_info
