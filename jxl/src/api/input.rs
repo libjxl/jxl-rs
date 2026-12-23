@@ -113,7 +113,11 @@ impl SmallBuffer {
             if self.range.len() >= self.buf.len() / 2 {
                 break;
             }
-            let num = get_input(&mut [IoSliceMut::new(&mut self.buf[self.range.end..])])?;
+            let num = match get_input(&mut [IoSliceMut::new(&mut self.buf[self.range.end..])]) {
+                Ok(num) => num,
+                Err(crate::error::Error::OutOfBounds(_)) if total > 0 => break,
+                Err(e) => return Err(e),
+            };
             total += num;
             self.range.end += num;
             if num == 0 {
