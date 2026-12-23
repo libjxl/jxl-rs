@@ -3,9 +3,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use num_derive::FromPrimitive;
-use num_traits::FromPrimitive;
-
 use crate::bit_reader::BitReader;
 use crate::entropy_coding::decode::{Histograms, SymbolReader};
 use crate::error::{Error, Result};
@@ -37,7 +34,7 @@ impl PatchContext {
 }
 
 /// Blend modes
-#[derive(Debug, PartialEq, Eq, Clone, Copy, FromPrimitive)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[repr(u8)]
 pub enum PatchBlendMode {
     // The new values are the old ones. Useful to skip some channels.
@@ -72,36 +69,36 @@ pub enum PatchBlendMode {
     // For other channels: sample = old + alpha * new
     AlphaWeightedAddAbove = 6,
     AlphaWeightedAddBelow = 7,
+    // Internal-only mode (not a bitstream patch blend mode): like Mul, but
+    // clamps `bg` instead of `fg`. Used by frame blending, where the new frame
+    // is passed as `bg` (mutated in-place) and the reference frame as `fg`.
+    MulBelow = 8,
 }
 
 impl PatchBlendMode {
     pub const NUM_BLEND_MODES: u8 = 8;
 
-    #[cfg(test)]
-    fn try_from(i: u8) -> Result<PatchBlendMode> {
+    pub fn from_u32(i: u32) -> Option<Self> {
         match i {
-            0 => Ok(PatchBlendMode::None),
-            1 => Ok(PatchBlendMode::Replace),
-            2 => Ok(PatchBlendMode::Add),
-            3 => Ok(PatchBlendMode::Mul),
-            4 => Ok(PatchBlendMode::BlendAbove),
-            5 => Ok(PatchBlendMode::BlendBelow),
-            6 => Ok(PatchBlendMode::AlphaWeightedAddAbove),
-            7 => Ok(PatchBlendMode::AlphaWeightedAddBelow),
-            _ => Err(Error::PatchesInvalidBlendMode(
-                i as u32,
-                PatchBlendMode::NUM_BLEND_MODES,
-            )),
+            0 => Some(PatchBlendMode::None),
+            1 => Some(PatchBlendMode::Replace),
+            2 => Some(PatchBlendMode::Add),
+            3 => Some(PatchBlendMode::Mul),
+            4 => Some(PatchBlendMode::BlendAbove),
+            5 => Some(PatchBlendMode::BlendBelow),
+            6 => Some(PatchBlendMode::AlphaWeightedAddAbove),
+            7 => Some(PatchBlendMode::AlphaWeightedAddBelow),
+            _ => None,
         }
     }
 
     #[cfg(test)]
     fn random<R: rand::Rng>(rng: &mut R) -> Self {
         use rand::distr::{Distribution, Uniform};
-        Self::try_from(
+        Self::from_u32(
             Uniform::new_inclusive(
-                PatchBlendMode::None as u8,
-                PatchBlendMode::AlphaWeightedAddBelow as u8,
+                PatchBlendMode::None as u32,
+                PatchBlendMode::AlphaWeightedAddBelow as u32,
             )
             .unwrap()
             .sample(rng),
@@ -120,7 +117,7 @@ impl PatchBlendMode {
     }
 
     pub fn uses_clamp(self) -> bool {
-        self.uses_alpha() || self == Self::Mul
+        self.uses_alpha() || matches!(self, Self::Mul | Self::MulBelow)
     }
 }
 
