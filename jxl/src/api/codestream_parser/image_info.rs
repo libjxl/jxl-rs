@@ -179,14 +179,8 @@ impl ImageInfo {
             let icc_parser = self.icc_parser.as_mut().unwrap();
             *bits = br.total_bits_read();
             for _ in 0..icc_parser.remaining() {
-                match icc_parser.read_one(br) {
-                    Ok(()) => *bits = br.total_bits_read(),
-                    Err(Error::OutOfBounds(c)) => {
-                        // Estimate >= one bit per remaining character to read.
-                        return Err(Error::OutOfBounds(c + icc_parser.remaining() / 8));
-                    }
-                    Err(e) => return Err(e),
-                }
+                icc_parser.read_one(br)?;
+                *bits = br.total_bits_read();
             }
             let icc_result = self.icc_parser.take().unwrap().finalize(br);
             JxlColorProfile::Icc(icc_result?)
