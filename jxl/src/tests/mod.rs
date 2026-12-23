@@ -514,6 +514,7 @@ declare_test_file!(
         (101352, [0.0, 0.0, 0.0, 0.00110612]),
     ]
 );
+declare_test_file!(narrow_right_edge, "narrow_right_edge.jxl");
 declare_test_file!(
     ooo_jxlp_empty_dc_group_boxes,
     "ooo_jxlp_empty_dc_group_boxes.jxl"

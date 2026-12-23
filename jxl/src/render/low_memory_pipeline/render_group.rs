@@ -295,9 +295,6 @@ impl LowMemoryRenderPipeline {
         image_area: Rect,
         buffers: &mut [Option<OutputChannelRef>],
     ) -> Result<()> {
-        let start_of_row = image_area.origin.0 == 0;
-        let end_of_row = image_area.end().0 == self.shared.input_size.0;
-
         let Rect {
             origin: (x0, y0),
             size: (xsize, num_rows),
@@ -398,7 +395,9 @@ impl LowMemoryRenderPipeline {
                 let y = y as usize;
 
                 let out_extra_x = self.stage_output_border_pixels[i].0;
+                let group_x0 = x0 >> dx;
                 let shifted_xsize = xsize.shrc(dx);
+                let shifted_image_width = self.shared.input_size.0.shrc(dx);
 
                 match stage {
                     Stage::InPlace(s) => {
@@ -411,10 +410,9 @@ impl LowMemoryRenderPipeline {
                             ExtraInfo {
                                 xsize: shifted_xsize,
                                 current_row: y,
-                                group_x0: x0 >> dx,
+                                group_x0,
                                 out_extra_x,
-                                start_of_row,
-                                end_of_row,
+                                image_width: shifted_image_width,
                                 image_height: shifted_ysize,
                                 previous_call_was_previous_row: prev,
                             },
@@ -465,10 +463,9 @@ impl LowMemoryRenderPipeline {
                             ExtraInfo {
                                 xsize: shifted_xsize,
                                 current_row: y,
-                                group_x0: x0 >> dx,
+                                group_x0,
                                 out_extra_x,
-                                start_of_row,
-                                end_of_row,
+                                image_width: shifted_image_width,
                                 image_height: shifted_ysize,
                                 previous_call_was_previous_row: false,
                             },
@@ -485,34 +482,41 @@ impl LowMemoryRenderPipeline {
                         } else {
                             -bordery..=bordery
                         };
-                        // Apply x padding.
-                        if start_of_row && borderx != 0 {
-                            for (si, ci) in self.stage_input_buffer_index[i].iter() {
-                                for iy in iy_range.clone() {
-                                    let y = mirror(y as isize + iy, shifted_ysize);
-                                    apply_x_padding(
-                                        s.input_type(),
-                                        data.row_buffers[*si][*ci].get_row_mut::<u8>(y),
-                                        -(borderx as isize)..0,
-                                        // Either xsize is the actual size of the image, or it is
-                                        // much larger than borderx, so this works out either way.
-                                        0..shifted_xsize as isize,
-                                    );
+                        // Apply x padding whenever the stage reads past the left or right image edge.
+                        if borderx != 0 {
+                            let extra_in = out_extra_x.shrc(s.shift().0 as usize);
+                            let xpre = extra_in.min(group_x0);
+                            let max_x = shifted_image_width - group_x0;
+                            let stage_right = (shifted_xsize + extra_in).min(max_x);
+                            let read_left = -(xpre as isize) - borderx as isize;
+                            let left_edge = -(group_x0 as isize);
+                            let read_right = (stage_right + borderx) as isize;
+                            let right_edge = max_x as isize;
+                            if read_left < left_edge {
+                                let valid_right = read_right.min(right_edge);
+                                for (si, ci) in self.stage_input_buffer_index[i].iter() {
+                                    for iy in iy_range.clone() {
+                                        let y = mirror(y as isize + iy, shifted_ysize);
+                                        apply_x_padding(
+                                            s.input_type(),
+                                            data.row_buffers[*si][*ci].get_row_mut::<u8>(y),
+                                            read_left..left_edge,
+                                            left_edge..valid_right,
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        if end_of_row && borderx != 0 {
-                            for (si, ci) in self.stage_input_buffer_index[i].iter() {
-                                for iy in iy_range.clone() {
-                                    let y = mirror(y as isize + iy, shifted_ysize);
-                                    apply_x_padding(
-                                        s.input_type(),
-                                        data.row_buffers[*si][*ci].get_row_mut::<u8>(y),
-                                        shifted_xsize as isize..(shifted_xsize + borderx) as isize,
-                                        // borderx..0 is either data from the neighbouring group or
-                                        // data that was filled in by the iteration above.
-                                        -(borderx as isize)..shifted_xsize as isize,
-                                    );
+                            if read_right > right_edge {
+                                for (si, ci) in self.stage_input_buffer_index[i].iter() {
+                                    for iy in iy_range.clone() {
+                                        let y = mirror(y as isize + iy, shifted_ysize);
+                                        apply_x_padding(
+                                            s.input_type(),
+                                            data.row_buffers[*si][*ci].get_row_mut::<u8>(y),
+                                            right_edge..read_right,
+                                            read_left..right_edge,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -526,10 +530,9 @@ impl LowMemoryRenderPipeline {
                             ExtraInfo {
                                 xsize: shifted_xsize,
                                 current_row: y,
-                                group_x0: x0 >> dx,
+                                group_x0,
                                 out_extra_x,
-                                start_of_row,
-                                end_of_row,
+                                image_width: shifted_image_width,
                                 image_height: shifted_ysize,
                                 previous_call_was_previous_row: prev,
                             },
@@ -564,7 +567,7 @@ impl LowMemoryRenderPipeline {
         let Stage::Extend(extend_stage) = &self.shared.stages[extend] else {
             unreachable!("extend stage is not an extend stage");
         };
-        let image_height = extend_stage.image_size.1;
+        let (image_width, image_height) = extend_stage.image_size;
 
         // Significantly simplified version of render_group.
         for y in yrange.clone() {
@@ -595,8 +598,7 @@ impl LowMemoryRenderPipeline {
                                 current_row: y,
                                 group_x0: x0,
                                 out_extra_x: 0,
-                                start_of_row: false,
-                                end_of_row: false,
+                                image_width,
                                 image_height,
                                 previous_call_was_previous_row: prev,
                             },
@@ -647,8 +649,7 @@ impl LowMemoryRenderPipeline {
                                 current_row: y,
                                 group_x0: x0,
                                 out_extra_x: 0,
-                                start_of_row: false,
-                                end_of_row: false,
+                                image_width,
                                 image_height,
                                 previous_call_was_previous_row: prev,
                             },
