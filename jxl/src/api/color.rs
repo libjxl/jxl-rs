@@ -1042,8 +1042,8 @@ impl JxlColorEncoding {
                             create_icc_curv_para_tag(&mut tags_data, &PARAMS, 3)?
                         }
                         JxlTransferFunction::HLG | JxlTransferFunction::PQ => {
-                            let params = create_table_curve(64, transfer_function)?;
-                            create_icc_curv_para_tag(&mut tags_data, params.as_slice(), 3)?
+                            let curve = create_table_curve(128, transfer_function)?;
+                            create_icc_curv_curv_tag(&mut tags_data, &curve)
                         }
                     };
                     pad_to_4_byte_boundary(&mut tags_data);
@@ -1604,6 +1604,14 @@ fn cie_xyz_from_white_cie_xy(wx: f32, wy: f32) -> Result<[f32; 3], Error> {
     Ok([x_val, y_val, z_val])
 }
 
+/// Creates the data for an ICC `curv` (curveType) tag (`12 + 2 * curve.len()` bytes).
+fn create_icc_curv_curv_tag(tags_data: &mut Vec<u8>, curve: &[u16]) -> u32 {
+    tags_data.extend_from_slice(b"curv\0\0\0\0");
+    tags_data.extend_from_slice(&(curve.len() as u32).to_be_bytes());
+    tags_data.extend(curve.iter().flat_map(|e| e.to_be_bytes()));
+    (12 + 2 * curve.len()) as u32
+}
+
 /// Creates the data for an ICC `para` (parametricCurveType) tag.
 /// It writes `12 + 4 * params.len()` bytes.
 fn create_icc_curv_para_tag(
@@ -1627,8 +1635,8 @@ fn create_icc_curv_para_tag(
     Ok((tags_data.len() - start_offset) as u32)
 }
 
-/// Creates a lookup table for an ICC curve tag from a transfer function.
-fn create_table_curve(n: usize, tf: &JxlTransferFunction) -> Result<Vec<f32>, Error> {
+/// Creates a 16-bit lookup table for an ICC `curv` tag from a transfer function.
+fn create_table_curve(n: usize, tf: &JxlTransferFunction) -> Result<Vec<u16>, Error> {
     if n > 4096 {
         return Err(Error::IccTableSizeExceeded(n));
     }
@@ -1638,10 +1646,10 @@ fn create_table_curve(n: usize, tf: &JxlTransferFunction) -> Result<Vec<f32>, Er
         JxlTransferFunction::PQ => pq_to_linear_precise(10000.0, &mut table),
         _ => return Err(Error::IccUnsupportedTransferFunction),
     }
-    for v in &mut table {
-        *v = v.clamp(0.0, 1.0);
-    }
-    Ok(table)
+    Ok(table
+        .into_iter()
+        .map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+        .collect())
 }
 
 /// Create mAB A2B0 tag for XYB color space.
@@ -2296,6 +2304,8 @@ mod test {
             rendering_intent: RenderingIntent::Relative,
         };
         assert!(!custom_pq.can_tone_map_for_icc());
+        let profile = custom_pq.maybe_create_profile(10000.0).unwrap().unwrap();
+        assert!(profile.windows(4).any(|w| w == b"curv"));
     }
 
     /// Integration test: decode actual HDR PQ test file and verify ICC profile
