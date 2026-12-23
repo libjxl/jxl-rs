@@ -18,20 +18,20 @@ impl DownsampleStage {
     ) {
         let shift = self.shift();
         let block_size = 1usize << shift;
-        let xpre = if info.start_of_row {
-            0
-        } else {
-            info.out_extra_x
-        };
-        let xpost = if info.end_of_row { 0 } else { info.out_extra_x };
-        let xsize = info.xsize + ((xpre + xpost) << shift);
-        debug_assert!((info.group_x0 - (xpre << shift)).is_multiple_of(block_size));
-        debug_assert!(xsize.is_multiple_of(block_size) || info.end_of_row);
+        let xpre_in = (info.out_extra_x << shift).min(info.group_x0);
+        let xpre = xpre_in >> shift;
+        let xright_in =
+            (info.xsize + (info.out_extra_x << shift)).min(info.image_width - info.group_x0);
+        let xsize = xpre_in + xright_in;
+        debug_assert!((info.group_x0 - xpre_in).is_multiple_of(block_size));
+        debug_assert!(
+            xsize.is_multiple_of(block_size) || info.group_x0 + xright_in == info.image_width
+        );
         debug_assert!(info.current_row.is_multiple_of(block_size));
         let num_input_rows = block_size.min(info.image_height - info.current_row);
 
         let sample_size = size_of::<f32>();
-        let input_start = RowBuffer::x0_byte_offset() - (xpre << shift) * sample_size;
+        let input_start = RowBuffer::x0_byte_offset() - xpre_in * sample_size;
         let input_end = input_start + xsize * sample_size;
         let output_start = RowBuffer::x0_byte_offset() - xpre * sample_size;
         let output_end = output_start + xsize.shrc(shift) * sample_size;
