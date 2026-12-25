@@ -54,11 +54,17 @@ macro_rules! declare_test_file_common {
                 let path = std::path::Path::new("resources/test/").join($path);
                 let file = std::fs::read(&path).unwrap();
                 arbtest::arbtest(|u| {
-                    let chunk_size = u.int_in_range(1..=1024)?;
+                    let mut next_chunk = || {
+                        if u.ratio(1, 8).unwrap_or(true) {
+                            usize::MAX
+                        } else {
+                            u.int_in_range(1..=1024).unwrap_or(usize::MAX)
+                        }
+                    };
                     crate::tests::decode::decode::<f32>(
                         &file,
                         crate::tests::decode::DecodeParams {
-                            chunk_size,
+                            next_chunk_size: Some(&mut next_chunk),
                             ..Default::default()
                         },
                     )

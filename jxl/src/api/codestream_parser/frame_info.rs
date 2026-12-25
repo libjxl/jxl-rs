@@ -66,12 +66,9 @@ pub struct FrameInfo {
     ready_section_data: usize,
     section_state: SectionState,
 
-    // Or only section if in single section special case.
-    lf_global_section: Option<SectionBuffer>,
-    lf_sections: Vec<SectionBuffer>,
-    hf_global_section: Option<SectionBuffer>,
-    // indexed by group, then by pass.
-    hf_sections: Vec<Vec<Option<SectionBuffer>>>,
+    // Ready section buffers indexed by `Frame::get_section_idx`.
+    ready_sections: Vec<Option<Vec<u8>>>,
+    ready_lf_groups: Vec<usize>,
     // group indices that *might* have new renderable data.
     candidate_hf_sections: HashSet<usize>,
     // The frame counters before the next frame (visible frames, and non-visible frames since the
@@ -94,10 +91,8 @@ impl FrameInfo {
             section_size: 0,
             ready_section_data: 0,
             section_state: SectionState::new(0, 0),
-            lf_global_section: None,
-            lf_sections: vec![],
-            hf_global_section: None,
-            hf_sections: vec![],
+            ready_sections: vec![],
+            ready_lf_groups: vec![],
             candidate_hf_sections: HashSet::new(),
             pixels_dirty: false,
             buffer_recycler: Arc::new(BufferRecycler::new()),
@@ -129,10 +124,8 @@ impl FrameInfo {
         // Clear sections
         self.sections.clear();
         self.section_state = SectionState::new(0, 0);
-        self.lf_global_section = None;
-        self.lf_sections.clear();
-        self.hf_global_section = None;
-        self.hf_sections.clear();
+        self.ready_sections.clear();
+        self.ready_lf_groups.clear();
         self.candidate_hf_sections.clear();
     }
 
@@ -256,11 +249,9 @@ impl FrameInfo {
         self.section_size = toc.entries.iter().map(|x| *x as u64).sum();
         self.ready_section_data = 0;
 
-        self.lf_global_section = None;
-        self.lf_sections.clear();
-        self.hf_global_section = None;
+        self.ready_sections.clear();
+        self.ready_lf_groups.clear();
         self.candidate_hf_sections.clear();
-        self.hf_sections.clear();
 
         self.frame_counters = if self.frame_header.as_ref().unwrap().is_visible() {
             (self.frame_counters.0 + 1, 0)
@@ -297,17 +288,10 @@ impl FrameInfo {
                 self.buffer_recycler.clone(),
             )?;
 
-            let num_groups = frame.header().num_groups();
-            let num_passes = frame.header().passes.num_passes as usize;
-            let mut hf_sections = Vec::new_with_capacity(num_groups)?;
-            for _ in 0..num_groups {
-                let mut row = Vec::new_with_capacity(num_passes)?;
-                for _ in 0..num_passes {
-                    row.push(None);
-                }
-                hf_sections.push(row);
-            }
-            self.hf_sections = hf_sections;
+            let num_sections = frame.toc().entries.len();
+            let mut ready_sections = Vec::new_with_capacity(num_sections)?;
+            ready_sections.resize(num_sections, None);
+            self.ready_sections = ready_sections;
 
             let mut sections: Vec<_> = frame
                 .toc()
@@ -378,6 +362,7 @@ impl FrameInfo {
     }
 
     pub fn dequeue_ready_sections(&mut self) {
+        let frame = self.frame.as_ref().unwrap();
         // Dequeue ready sections.
         while self
             .sections
@@ -386,21 +371,14 @@ impl FrameInfo {
         {
             let s = self.sections.pop_front().unwrap();
             self.ready_section_data -= s.len;
-
+            self.section_size -= s.len as u64;
+            self.ready_sections[frame.get_section_idx(s.section)] = Some(s.data);
             match s.section {
-                Section::LfGlobal => {
-                    self.lf_global_section = Some(s);
-                }
-                Section::HfGlobal => {
-                    self.hf_global_section = Some(s);
-                }
-                Section::Lf { .. } => {
-                    self.lf_sections.push(s);
-                }
-                Section::Hf { group, pass } => {
-                    self.hf_sections[group][pass] = Some(s);
+                Section::Lf { group } => self.ready_lf_groups.push(group),
+                Section::Hf { group, .. } => {
                     self.candidate_hf_sections.insert(group);
                 }
+                _ => {}
             }
         }
     }
@@ -530,6 +508,28 @@ impl FrameInfo {
         )
     }
 
+    /// Total remaining bytes needed to complete all queued sections of the current frame,
+    /// or `None` if the value does not fit in `usize`.
+    pub fn remaining_bytes_needed(&self) -> Option<usize> {
+        self.section_size
+            .checked_sub(self.ready_section_data as u64)
+            .and_then(|n| usize::try_from(n).ok())
+    }
+
+    fn finish_partial_head_section<'a>(&mut self, mut raw: &'a [u8]) -> Result<&'a [u8]> {
+        if self.ready_section_data > 0 {
+            let head = self.sections.front_mut().unwrap();
+            let head_rem = head.len - self.ready_section_data;
+            head.data.truncate(self.ready_section_data);
+            head.data.try_reserve_exact(head_rem)?;
+            head.data.extend_from_slice(&raw[..head_rem]);
+            raw = &raw[head_rem..];
+            self.ready_section_data += head_rem;
+            self.dequeue_ready_sections();
+        }
+        Ok(raw)
+    }
+
     // Returns:
     // Ok(None) if the frame is complete
     // Ok(Some(len)) if we need `len` bytes to make progress
@@ -537,27 +537,61 @@ impl FrameInfo {
     #[inline(never)]
     pub fn process_sections(
         &mut self,
+        borrowed: Option<&[u8]>,
         mut output_buffers: Option<&mut [JxlOutputBuffer<'_>]>,
         output_profile: &JxlColorProfile,
         pixel_format: &JxlPixelFormat,
         parallel_runner: &mut dyn JxlParallelRunner,
     ) -> Result<Option<usize>> {
+        let mut borrowed_sections: Vec<Option<&[u8]>> = Vec::new();
+        if let Some(raw) = borrowed {
+            let mut raw = self.finish_partial_head_section(raw)?;
+            if !self.sections.is_empty() {
+                let frame = self.frame.as_ref().unwrap();
+                let num_sections = self.ready_sections.len();
+                borrowed_sections = Vec::new_with_capacity(num_sections)?;
+                borrowed_sections.resize(num_sections, None);
+                for s in self.sections.drain(..) {
+                    let (slice, rest) = raw.split_at(s.len);
+                    raw = rest;
+                    borrowed_sections[frame.get_section_idx(s.section)] = Some(slice);
+                    if let Section::Lf { group } = s.section {
+                        self.ready_lf_groups.push(group);
+                    }
+                }
+                self.section_size = 0;
+            }
+            debug_assert!(raw.is_empty());
+        }
+
         let data_for_next_section = self
             .sections
             .front()
             .map(|x| x.len - self.ready_section_data);
 
+        fn get_section<'a>(
+            owned: &'a [Option<Vec<u8>>],
+            borrowed: &[Option<&'a [u8]>],
+            idx: usize,
+        ) -> Option<&'a [u8]> {
+            owned[idx]
+                .as_deref()
+                .or_else(|| borrowed.get(idx).copied().flatten())
+        }
+
         let frame = self.frame.as_mut().unwrap();
         let frame_header = frame.header();
-        if frame_header.num_groups() == 1 && frame_header.passes.num_passes == 1 {
+        let num_groups = frame_header.num_groups();
+        let num_passes = frame_header.passes.num_passes as usize;
+        if num_groups == 1 && num_passes == 1 {
             // Single-group special case.
-            let Some(buf) = self.lf_global_section.take() else {
+            let Some(buf) = get_section(&self.ready_sections, &borrowed_sections, 0) else {
                 return Ok(data_for_next_section);
             };
             assert!(self.sections.is_empty());
             self.pixels_dirty |= Self::process_single_section(
                 frame,
-                &buf.data,
+                buf,
                 true,
                 &mut output_buffers,
                 output_profile,
@@ -565,11 +599,14 @@ impl FrameInfo {
                 false,
                 parallel_runner,
             )?;
+            self.ready_sections[0] = None;
             return Ok(None);
         }
 
-        if let Some(buf) = self.lf_global_section.take() {
-            frame.decode_lf_global(&mut frame.decoder_state.bit_reader(&buf.data), false)?;
+        let lf_global_idx = frame.get_section_idx(Section::LfGlobal);
+        if let Some(buf) = get_section(&self.ready_sections, &borrowed_sections, lf_global_idx) {
+            frame.decode_lf_global(&mut frame.decoder_state.bit_reader(buf), false)?;
+            self.ready_sections[lf_global_idx] = None;
             self.section_state.lf_global_done = true;
         }
 
@@ -577,49 +614,54 @@ impl FrameInfo {
             return Ok(data_for_next_section);
         }
 
-        {
-            let lf_splitter = frame.lf_image.as_mut().map(LfImageSplitter::new);
-            let hf_meta_splitter = frame.hf_meta.as_mut().map(HfMetaSplitter::new);
-            let header = &frame.header;
-            let decoder_state = &frame.decoder_state;
-            let lf_global = frame.lf_global.as_ref().unwrap();
+        if !self.ready_lf_groups.is_empty() {
+            {
+                let lf_splitter = frame.lf_image.as_mut().map(LfImageSplitter::new);
+                let hf_meta_splitter = frame.hf_meta.as_mut().map(HfMetaSplitter::new);
+                let header = &frame.header;
+                let decoder_state = &frame.decoder_state;
+                let lf_global = frame.lf_global.as_ref().unwrap();
+                let ready_sections = &self.ready_sections;
+                let ready_lf_groups = &self.ready_lf_groups;
 
-            parallel_runner.run_ordered(
-                self.lf_sections.len(),
-                None,
-                &|i: usize| -> Result<()> {
-                    let lf_section = &self.lf_sections[i];
-                    let Section::Lf { group } = &lf_section.section else {
-                        unreachable!()
-                    };
-                    Frame::decode_lf_group(
-                        header,
-                        decoder_state,
-                        lf_global,
-                        *group,
-                        &mut decoder_state.bit_reader(&lf_section.data),
-                        lf_splitter.as_ref(),
-                        hf_meta_splitter.as_ref(),
-                    )?;
-                    Ok(())
-                },
-            )?;
-        }
-
-        for lf_section in self.lf_sections.drain(..) {
-            let Section::Lf { group } = lf_section.section else {
-                unreachable!()
-            };
-            frame.post_decode_lf_group(group);
-            self.section_state.remaining_lf -= 1;
+                parallel_runner.run_ordered(
+                    ready_lf_groups.len(),
+                    None,
+                    &|i: usize| -> Result<()> {
+                        let group = ready_lf_groups[i];
+                        // For multi-group frames, `Section::Lf { group }` is at index `1 + group`.
+                        let data =
+                            get_section(ready_sections, &borrowed_sections, 1 + group).unwrap();
+                        Frame::decode_lf_group(
+                            header,
+                            decoder_state,
+                            lf_global,
+                            group,
+                            &mut decoder_state.bit_reader(data),
+                            lf_splitter.as_ref(),
+                            hf_meta_splitter.as_ref(),
+                        )?;
+                        Ok(())
+                    },
+                )?;
+            }
+            for group in self.ready_lf_groups.drain(..) {
+                let idx = frame.get_section_idx(Section::Lf { group });
+                debug_assert_eq!(idx, 1 + group);
+                self.ready_sections[idx] = None;
+                frame.post_decode_lf_group(group);
+                self.section_state.remaining_lf -= 1;
+            }
         }
 
         if self.section_state.remaining_lf != 0 {
             return Ok(data_for_next_section);
         }
 
-        if let Some(hf_global) = self.hf_global_section.take() {
-            frame.decode_hf_global(&mut frame.decoder_state.bit_reader(&hf_global.data))?;
+        let hf_global_idx = frame.get_section_idx(Section::HfGlobal);
+        if let Some(buf) = get_section(&self.ready_sections, &borrowed_sections, hf_global_idx) {
+            frame.decode_hf_global(&mut frame.decoder_state.bit_reader(buf))?;
+            self.ready_sections[hf_global_idx] = None;
             frame.finalize_lf(parallel_runner)?;
             self.section_state.hf_global_done = true;
         }
@@ -629,41 +671,51 @@ impl FrameInfo {
         }
 
         let mut group_readers = vec![];
-        let mut processed_groups = vec![];
+        let mut processed_owned = vec![];
+        {
+            let ready_sections = &self.ready_sections;
+            let mut check_group = |g: usize| {
+                let mut sections = vec![];
+                loop {
+                    let pass = self.section_state.completed_passes[g] as usize;
+                    if pass >= num_passes {
+                        break;
+                    }
+                    let idx = frame.get_section_idx(Section::Hf { group: g, pass });
+                    let Some(data) = get_section(ready_sections, &borrowed_sections, idx) else {
+                        break;
+                    };
+                    if ready_sections[idx].is_some() {
+                        processed_owned.push(idx);
+                    }
+                    self.section_state.completed_passes[g] += 1;
+                    sections.push((pass, frame.decoder_state.bit_reader(data)));
+                }
+                if !sections.is_empty() {
+                    group_readers.push((g, sections));
+                }
+            };
 
-        let mut check_group = |g: usize| {
-            let mut sections = vec![];
-            for (pass, grp) in self.hf_sections[g]
-                .iter()
-                .enumerate()
-                .skip(self.section_state.completed_passes[g] as usize)
-            {
-                let Some(s) = &grp else {
-                    break;
-                };
-                self.section_state.completed_passes[g] += 1;
-                sections.push((pass, frame.decoder_state.bit_reader(&s.data)));
-            }
-            if !sections.is_empty() {
-                group_readers.push((g, sections));
-                processed_groups.push(g);
-            }
-        };
-
-        if self.candidate_hf_sections.len() * 4 < self.hf_sections.len() {
-            for g in self.candidate_hf_sections.drain() {
-                check_group(g)
-            }
-            // Processing sections in order is more efficient because it lets us flush
-            // the pipeline faster.
-            group_readers.sort_unstable_by_key(|x| x.0);
-        } else {
-            for g in 0..self.hf_sections.len() {
-                if self.candidate_hf_sections.contains(&g) {
+            if !borrowed_sections.is_empty() {
+                for g in 0..num_groups {
                     check_group(g);
                 }
+                self.candidate_hf_sections.clear();
+            } else if self.candidate_hf_sections.len() * 4 < num_groups {
+                for g in self.candidate_hf_sections.drain() {
+                    check_group(g)
+                }
+                // Processing sections in order is more efficient because it lets us flush
+                // the pipeline faster.
+                group_readers.sort_unstable_by_key(|x| x.0);
+            } else {
+                for g in 0..num_groups {
+                    if self.candidate_hf_sections.contains(&g) {
+                        check_group(g);
+                    }
+                }
+                self.candidate_hf_sections.clear();
             }
-            self.candidate_hf_sections.clear();
         }
 
         self.pixels_dirty |= frame.decode_and_render_hf_groups(
@@ -675,10 +727,8 @@ impl FrameInfo {
             parallel_runner,
         )?;
 
-        for g in processed_groups.into_iter() {
-            for i in 0..self.section_state.completed_passes[g] {
-                self.hf_sections[g][i as usize] = None;
-            }
+        for idx in processed_owned {
+            self.ready_sections[idx] = None;
         }
 
         Ok(data_for_next_section)
