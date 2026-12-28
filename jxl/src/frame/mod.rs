@@ -303,7 +303,6 @@ struct GroupStatus {
     channel_status: Vec<Vec<DataStatus>>,
     final_vardct_render_done: HashSet<usize>,
     incomplete_groups: usize,
-    remaining_lf_groups: usize,
     remaining_groups_per_pass: Vec<usize>,
     progressive_status: Option<JxlProgressiveStatus>,
 }
@@ -324,7 +323,6 @@ impl GroupStatus {
             channel_status: vec![vec![DataStatus::Zero; 3 + ecs]; count],
             final_vardct_render_done: HashSet::new(),
             incomplete_groups: count,
-            remaining_lf_groups: frame_header.num_lf_groups(),
             remaining_groups_per_pass: vec![count; frame_header.passes.num_passes as usize],
             progressive_status,
         }
@@ -364,6 +362,8 @@ pub struct Frame {
     reference_frame_data: Option<Vec<Image<f32>>>,
     lf_frame_data: Option<[Image<f32>; 3]>,
     section0_render_up_to_date: bool,
+    /// All LF groups are decoded and `finalize_lf` has run, so the LF can be rendered.
+    pub(crate) lf_finalized: bool,
     group_status: GroupStatus,
     patches: Arc<SharedSnapshot<PatchesDictionary>>,
     splines: Arc<SharedSnapshot<Splines>>,
@@ -429,12 +429,8 @@ impl Frame {
         } else {
             let last_section =
                 if target == JxlProgressiveStatus::Pass8x && self.has_separate_8x_lf() {
-                    if self.header.encoding == Encoding::VarDCT {
-                        Section::HfGlobal
-                    } else {
-                        Section::Lf {
-                            group: self.header.num_lf_groups() - 1,
-                        }
+                    Section::Lf {
+                        group: self.header.num_lf_groups() - 1,
                     }
                 } else {
                     let num_passes = self.header.passes.num_passes as usize;
@@ -519,6 +515,23 @@ impl Frame {
                 parallel_runner,
             )?;
         }
+        // Set EPF sigma values to the correct values if we are doing EPF.
+        let upsampling_shift = self.header.upsampling.ilog2();
+        let feature_rendering_shift = self.header.feature_rendering_shift(
+            upsampling_shift,
+            self.decoder_state.output_downsampling_shift,
+            self.decoder_state.extra_channel_info(),
+        );
+        let can_render_features = feature_rendering_shift == upsampling_shift;
+        if self.header.restoration_filter.epf_iters > 0 && can_render_features {
+            self.epf_sigma.set(SigmaSource::new(
+                &self.header,
+                self.lf_global.as_ref().unwrap(),
+                &self.hf_meta,
+            )?);
+        }
+        self.lf_finalized = true;
+        self.mark_lf_done();
         Ok(())
     }
 
