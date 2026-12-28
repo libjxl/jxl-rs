@@ -12,6 +12,11 @@ use std::ops::{
 use super::super::{
     F32SimdVec, I16SimdVec, I32SimdVec, SimdDescriptor, SimdMask, SimdMask16, U8SimdVec, U16SimdVec,
 };
+use super::mem::{
+    _mm_loadu_si128, _mm_storeu_si128, _mm256_loadu_ps, _mm256_loadu_si256, _mm256_storeu_ps,
+    _mm256_storeu_si256,
+};
+use crate::mem::{chunks, chunks_mut};
 use crate::x86_64::sse42::Sse42Descriptor;
 use crate::{U32SimdVec, U64SimdVec, impl_f32_array_interface, impl_i16_array_interface};
 
@@ -203,18 +208,16 @@ impl F32SimdVec for F32VecAvx {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[f32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx is available
-        // from the safety invariant on `d`. _mm256_loadu_ps supports unaligned loads.
-        Self(unsafe { _mm256_loadu_ps(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm256_loadu_ps(mem) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [f32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx is available
-        // from the safety invariant on `self.1`. _mm256_storeu_ps supports unaligned stores.
-        unsafe { _mm256_storeu_ps(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx2 is available from the safety invariant on `self.1`.
+        unsafe { _mm256_storeu_ps(mem, self.0) }
     }
 
     #[inline(always)]
@@ -222,7 +225,6 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_2_impl(a: __m256, b: __m256, dest: &mut [f32]) {
-            assert!(dest.len() >= 2 * F32VecAvx::LEN);
             // a = [a0, a1, a2, a3, a4, a5, a6, a7], b = [b0, b1, b2, b3, b4, b5, b6, b7]
             // Output: [a0, b0, a1, b1, a2, b2, a3, b3, a4, b4, a5, b5, a6, b6, a7, b7]
             let lo = _mm256_unpacklo_ps(a, b); // [a0, b0, a1, b1, a4, b4, a5, b5]
@@ -230,12 +232,9 @@ impl F32SimdVec for F32VecAvx {
             // Need to permute to get correct order
             let out0 = _mm256_permute2f128_ps::<0x20>(lo, hi); // lower halves: [a0,b0,a1,b1, a2,b2,a3,b3]
             let out1 = _mm256_permute2f128_ps::<0x31>(lo, hi); // upper halves: [a4,b4,a5,b5, a6,b6,a7,b7]
-            // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm256_storeu_ps supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm256_storeu_ps(dest_ptr, out0);
-                _mm256_storeu_ps(dest_ptr.add(8), out1);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm256_storeu_ps(d0, out0);
+            _mm256_storeu_ps(d1, out1);
         }
 
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
@@ -247,8 +246,6 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_3_impl(a: __m256, b: __m256, c: __m256, dest: &mut [f32]) {
-            assert!(dest.len() >= 3 * F32VecAvx::LEN);
-
             // In-lane 3-way interleave using 0 constants (6 shufps + 3 blendps),
             // followed by 3 cross-lane permutes to assemble linear order.
             // Each 128-bit lane of a, b, c has [0, 1, 2, 3] (lo) and [4, 5, 6, 7] (hi).
@@ -272,13 +269,10 @@ impl F32SimdVec for F32VecAvx {
             let out1 = _mm256_permute2f128_ps::<0x30>(v2, v0);
             let out2 = _mm256_permute2f128_ps::<0x31>(v1, v2);
 
-            // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm256_storeu_ps supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm256_storeu_ps(dest_ptr, out0);
-                _mm256_storeu_ps(dest_ptr.add(8), out1);
-                _mm256_storeu_ps(dest_ptr.add(16), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm256_storeu_ps(d0, out0);
+            _mm256_storeu_ps(d1, out1);
+            _mm256_storeu_ps(d2, out2);
         }
 
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
@@ -290,7 +284,6 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_4_impl(a: __m256, b: __m256, c: __m256, d: __m256, dest: &mut [f32]) {
-            assert!(dest.len() >= 4 * F32VecAvx::LEN);
             // First interleave pairs
             let ab_lo = _mm256_unpacklo_ps(a, b);
             let ab_hi = _mm256_unpackhi_ps(a, b);
@@ -321,14 +314,11 @@ impl F32SimdVec for F32VecAvx {
             let out2 = _mm256_permute2f128_ps::<0x31>(abcd_0, abcd_1);
             let out3 = _mm256_permute2f128_ps::<0x31>(abcd_2, abcd_3);
 
-            // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm256_storeu_ps supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm256_storeu_ps(dest_ptr, out0);
-                _mm256_storeu_ps(dest_ptr.add(8), out1);
-                _mm256_storeu_ps(dest_ptr.add(16), out2);
-                _mm256_storeu_ps(dest_ptr.add(24), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm256_storeu_ps(d0, out0);
+            _mm256_storeu_ps(d1, out1);
+            _mm256_storeu_ps(d2, out2);
+            _mm256_storeu_ps(d3, out3);
         }
 
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
@@ -360,22 +350,19 @@ impl F32SimdVec for F32VecAvx {
             r7: __m256,
             dest: &mut [f32],
         ) {
-            assert!(dest.len() >= 8 * F32VecAvx::LEN);
             // This is essentially an 8x8 transpose, same algorithm as transpose_square
             let (c0, c1, c2, c3, c4, c5, c6, c7) =
                 transpose_8x8_core(r0, r1, r2, r3, r4, r5, r6, r7);
 
-            // SAFETY: we just checked that dest has enough space.
-            unsafe {
-                _mm256_storeu_ps(dest.as_mut_ptr(), c0);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(8), c1);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(16), c2);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(24), c3);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(32), c4);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(40), c5);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(48), c6);
-                _mm256_storeu_ps(dest.as_mut_ptr().add(56), c7);
-            }
+            let [d0, d1, d2, d3, d4, d5, d6, d7] = chunks_mut(dest);
+            _mm256_storeu_ps(d0, c0);
+            _mm256_storeu_ps(d1, c1);
+            _mm256_storeu_ps(d2, c2);
+            _mm256_storeu_ps(d3, c3);
+            _mm256_storeu_ps(d4, c4);
+            _mm256_storeu_ps(d5, c5);
+            _mm256_storeu_ps(d6, c6);
+            _mm256_storeu_ps(d7, c7);
         }
 
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
@@ -387,16 +374,11 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn load_deinterleaved_2_impl(src: &[f32]) -> (__m256, __m256) {
-            assert!(src.len() >= 2 * F32VecAvx::LEN);
             // Input: [a0, b0, a1, b1, a2, b2, a3, b3, a4, b4, a5, b5, a6, b6, a7, b7]
             // Output: a = [a0, a1, a2, a3, a4, a5, a6, a7], b = [b0, b1, b2, b3, b4, b5, b6, b7]
-            // SAFETY: we just checked that src has enough space.
-            let (in0, in1) = unsafe {
-                (
-                    _mm256_loadu_ps(src.as_ptr()),        // [a0,b0,a1,b1, a2,b2,a3,b3]
-                    _mm256_loadu_ps(src.as_ptr().add(8)), // [a4,b4,a5,b5, a6,b6,a7,b7]
-                )
-            };
+            let [s0, s1] = chunks(src);
+            let in0 = _mm256_loadu_ps(s0); // [a0,b0,a1,b1, a2,b2,a3,b3]
+            let in1 = _mm256_loadu_ps(s1); // [a4,b4,a5,b5, a6,b6,a7,b7]
 
             // Reverse the store_interleaved_2 operation
             // First, undo the permute2f128
@@ -420,21 +402,16 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn load_deinterleaved_3_impl(src: &[f32]) -> (__m256, __m256, __m256) {
-            assert!(src.len() >= 3 * F32VecAvx::LEN);
             // Input layout (24 floats):
             // in0: [a0, b0, c0, a1, b1, c1, a2, b2]
             // in1: [c2, a3, b3, c3, a4, b4, c4, a5]
             // in2: [b5, c5, a6, b6, c6, a7, b7, c7]
             // Output: a = [a0..a7], b = [b0..b7], c = [c0..c7]
 
-            // SAFETY: we just checked that src has enough space.
-            let (in0, in1, in2) = unsafe {
-                (
-                    _mm256_loadu_ps(src.as_ptr()),
-                    _mm256_loadu_ps(src.as_ptr().add(8)),
-                    _mm256_loadu_ps(src.as_ptr().add(16)),
-                )
-            };
+            let [s0, s1, s2] = chunks(src);
+            let in0 = _mm256_loadu_ps(s0);
+            let in1 = _mm256_loadu_ps(s1);
+            let in2 = _mm256_loadu_ps(s2);
 
             // Use permutevar8x32 to gather elements into correct positions, then blend.
             // permutevar8x32(src, idx): output[i] = src[idx[i]]
@@ -482,18 +459,13 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn load_deinterleaved_4_impl(src: &[f32]) -> (__m256, __m256, __m256, __m256) {
-            assert!(src.len() >= 4 * F32VecAvx::LEN);
             // Input: [a0,b0,c0,d0, a1,b1,c1,d1, a2,b2,c2,d2, a3,b3,c3,d3, ...]
             // Output: a = [a0..a7], b = [b0..b7], c = [c0..c7], d = [d0..d7]
-            // SAFETY: we just checked that src has enough space.
-            let (in0, in1, in2, in3) = unsafe {
-                (
-                    _mm256_loadu_ps(src.as_ptr()),         // [a0,b0,c0,d0, a1,b1,c1,d1]
-                    _mm256_loadu_ps(src.as_ptr().add(8)),  // [a2,b2,c2,d2, a3,b3,c3,d3]
-                    _mm256_loadu_ps(src.as_ptr().add(16)), // [a4,b4,c4,d4, a5,b5,c5,d5]
-                    _mm256_loadu_ps(src.as_ptr().add(24)), // [a6,b6,c6,d6, a7,b7,c7,d7]
-                )
-            };
+            let [s0, s1, s2, s3] = chunks(src);
+            let in0 = _mm256_loadu_ps(s0); // [a0,b0,c0,d0, a1,b1,c1,d1]
+            let in1 = _mm256_loadu_ps(s1); // [a2,b2,c2,d2, a3,b3,c3,d3]
+            let in2 = _mm256_loadu_ps(s2); // [a4,b4,c4,d4, a5,b5,c5,d5]
+            let in3 = _mm256_loadu_ps(s3); // [a6,b6,c6,d6, a7,b7,c7,d7]
 
             // This is essentially an 8x4 to 4x8 transpose
             // First, unpack pairs
@@ -593,9 +565,8 @@ impl F32SimdVec for F32VecAvx {
     #[inline(always)]
     fn prepare_table_bf16_8(_d: AvxDescriptor, table: &[f32; 8]) -> Bf16Table8Avx {
         // For AVX2, vpermps is exact and fast, so we just load the table as-is
-        // SAFETY: avx2 is available from the safety invariant on the descriptor,
-        // and `table` has 8 elements, exactly as many as we load.
-        Bf16Table8Avx(unsafe { _mm256_loadu_ps(table.as_ptr()) })
+        // SAFETY: avx2 is available from the safety invariant on the descriptor
+        Bf16Table8Avx(unsafe { _mm256_loadu_ps(table) })
     }
 
     #[inline(always)]
@@ -609,7 +580,6 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn round_store_u8_impl(v: __m256, dest: &mut [u8]) {
-            assert!(dest.len() >= F32VecAvx::LEN);
             // Convert to i32 using MXCSR default rounding mode (round-to-nearest-even).
             let i32s = _mm256_cvtps_epi32(v);
             // Extract 128-bit halves and pack via signed i16 saturation (avoids packusdw
@@ -621,15 +591,8 @@ impl F32SimdVec for F32VecAvx {
             let u8s = _mm_packus_epi16(i16s, i16s);
             // Store lower 8 bytes
             let val = _mm_cvtsi128_si64(u8s);
-            let bytes = val.to_ne_bytes();
-            // SAFETY:
-            // 1. `src` (bytes.as_ptr()) is valid for 8 bytes as it is a local [u8; 8].
-            // 2. `dst` (dest.as_mut_ptr()) is valid for 8 bytes because dest.len() >= 8.
-            // 3. `src` and `dst` are properly aligned for u8 (alignment 1).
-            // 4. `src` and `dst` do not overlap as `src` is a local stack array.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.as_mut_ptr().cast::<u8>(), 8);
-            }
+            let [dest] = chunks_mut(dest);
+            *dest = val.to_ne_bytes();
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { round_store_u8_impl(self.0, dest) }
@@ -640,7 +603,6 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn round_store_u16_impl(v: __m256, dest: &mut [u16]) {
-            assert!(dest.len() >= F32VecAvx::LEN);
             // Convert to i32 using MXCSR default rounding mode (round-to-nearest-even).
             let i32s = _mm256_cvtps_epi32(v);
             // Extract 128-bit halves and pack
@@ -649,10 +611,8 @@ impl F32SimdVec for F32VecAvx {
             // Pack 4+4 i32s to 8 u16s
             let u16s = _mm_packus_epi32(lo, hi);
             // Store 8 u16s (16 bytes)
-            // SAFETY: we checked dest has enough space. _mm_storeu_si128 supports unaligned stores.
-            unsafe {
-                _mm_storeu_si128(dest.as_mut_ptr().cast(), u16s);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm_storeu_si128(dest, u16s);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { round_store_u16_impl(self.0, dest) }
@@ -665,9 +625,8 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2,f16c")]
         #[inline]
         fn load_f16_impl(d: AvxDescriptor, mem: &[u16]) -> F32VecAvx {
-            assert!(mem.len() >= F32VecAvx::LEN);
-            // SAFETY: mem.len() >= 8 is checked above. _mm_loadu_si128 supports unaligned loads.
-            let bits = unsafe { _mm_loadu_si128(mem.as_ptr().cast()) };
+            let [mem] = chunks(mem);
+            let bits = _mm_loadu_si128(mem);
             F32VecAvx(_mm256_cvtph_ps(bits), d)
         }
         // SAFETY: avx2 and f16c are available from the safety invariant on the descriptor
@@ -679,10 +638,9 @@ impl F32SimdVec for F32VecAvx {
         #[target_feature(enable = "avx2,f16c")]
         #[inline]
         fn store_f16_bits_impl(v: __m256, dest: &mut [u16]) {
-            assert!(dest.len() >= F32VecAvx::LEN);
             let bits = _mm256_cvtps_ph::<{ _MM_FROUND_TO_NEAREST_INT }>(v);
-            // SAFETY: dest.len() >= 8 is checked above. _mm_storeu_si128 supports unaligned stores.
-            unsafe { _mm_storeu_si128(dest.as_mut_ptr().cast(), bits) };
+            let [dest] = chunks_mut(dest);
+            _mm_storeu_si128(dest, bits);
         }
         // SAFETY: avx2 and f16c are available from the safety invariant on the descriptor
         unsafe { store_f16_bits_impl(self.0, dest) }
@@ -786,40 +744,30 @@ impl I32SimdVec for I32VecAvx {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx is available
-        // from the safety invariant on `d`. _mm256_loadu_si256 supports unaligned loads.
-        Self(unsafe { _mm256_loadu_si256(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm256_loadu_si256(mem) }, d)
     }
 
     #[inline(always)]
     fn load_from_i16(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm_loadu_si128 supports unaligned loads.
-        Self(
-            unsafe { _mm256_cvtepi16_epi32(_mm_loadu_si128(mem.as_ptr().cast())) },
-            d,
-        )
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm256_cvtepi16_epi32(_mm_loadu_si128(mem)) }, d)
     }
 
     #[inline(always)]
     fn load_from_u16(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm_loadu_si128 supports unaligned loads.
-        Self(
-            unsafe { _mm256_cvtepu16_epi32(_mm_loadu_si128(mem.as_ptr().cast())) },
-            d,
-        )
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm256_cvtepu16_epi32(_mm_loadu_si128(mem)) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm256_storeu_si256(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx2 is available from the safety invariant on `self.1`.
+        unsafe { _mm256_storeu_si256(mem, self.0) }
     }
 
     #[inline(always)]
@@ -894,7 +842,6 @@ impl I32SimdVec for I32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_u16_impl(v: __m256i, dest: &mut [u16]) {
-            assert!(dest.len() >= I32VecAvx::LEN);
             let tmp = _mm256_shuffle_epi8(
                 v,
                 _mm256_setr_epi8(
@@ -903,10 +850,8 @@ impl I32SimdVec for I32VecAvx {
                 ),
             );
             let tmp = _mm256_permute4x64_epi64(tmp, 0xD8);
-            // SAFETY: we just checked that `dest` has enough space. _mm_storeu_si128 supports unaligned stores.
-            unsafe {
-                _mm_storeu_si128(dest.as_mut_ptr().cast(), _mm256_extracti128_si256::<0>(tmp))
-            };
+            let [dest] = chunks_mut(dest);
+            _mm_storeu_si128(dest, _mm256_extracti128_si256::<0>(tmp));
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_u16_impl(self.0, dest) }
@@ -917,7 +862,6 @@ impl I32SimdVec for I32VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_u8_impl(v: __m256i, dest: &mut [u8]) {
-            assert!(dest.len() >= I32VecAvx::LEN);
             let tmp = _mm256_shuffle_epi8(
                 v,
                 _mm256_setr_epi8(
@@ -929,16 +873,8 @@ impl I32SimdVec for I32VecAvx {
             let hi = _mm256_extracti128_si256::<1>(tmp);
             let packed = _mm_unpacklo_epi32(lo, hi);
             let val = _mm_cvtsi128_si64(packed);
-            let bytes = val.to_ne_bytes();
-            // SAFETY:
-            // 1. we just checked that `dest` has enough space (dest.len() >= 8).
-            // 2. `src` (bytes.as_ptr()) is valid for 8 bytes as it is a local [u8; 8].
-            // 3. `dst` (dest.as_mut_ptr()) is valid for 8 bytes because dest.len() >= 8.
-            // 4. `src` and `dst` are properly aligned for u8 (alignment 1).
-            // 5. `src` and `dst` do not overlap as `src` is a local stack array.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.as_mut_ptr().cast::<u8>(), 8);
-            }
+            let [dest] = chunks_mut(dest);
+            *dest = val.to_ne_bytes();
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_u8_impl(self.0, dest) }
@@ -1067,18 +1003,16 @@ impl I16SimdVec for I16VecAvx {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm256_loadu_si256(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm256_loadu_si256(mem) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm256_storeu_si256(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx2 is available from the safety invariant on `self.1`.
+        unsafe { _mm256_storeu_si256(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1261,7 +1195,6 @@ impl I16SimdVec for I16VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_u8_impl(v: __m256i, dest: &mut [u8]) {
-            assert!(dest.len() >= I16VecAvx::LEN);
             let shuffle_mask = _mm256_setr_epi8(
                 0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1, //
                 0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -1270,10 +1203,8 @@ impl I16SimdVec for I16VecAvx {
             let lo = _mm256_castsi256_si128(tmp);
             let hi = _mm256_extracti128_si256::<1>(tmp);
             let packed = _mm_unpacklo_epi64(lo, hi);
-            // SAFETY: dest has at least 16 bytes (asserted above).
-            unsafe {
-                _mm_storeu_si128(dest.as_mut_ptr().cast(), packed);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm_storeu_si128(dest, packed);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_u8_impl(self.0, dest) }
@@ -1403,18 +1334,16 @@ impl U64SimdVec for U64VecAvx {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u64]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm256_loadu_si256 supports unaligned loads.
-        unsafe { Self(_mm256_loadu_si256(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        unsafe { Self(_mm256_loadu_si256(mem), d) }
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [u64]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `self.1`. _mm256_storeu_si256 supports unaligned stores.
-        unsafe { _mm256_storeu_si256(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx2 is available from the safety invariant on `self.1`.
+        unsafe { _mm256_storeu_si256(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1497,10 +1426,9 @@ impl U8SimdVec for U8VecAvx {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u8]) -> Self {
-        assert!(mem.len() >= U8VecAvx::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm256_loadu_si256 supports unaligned loads.
-        unsafe { Self(_mm256_loadu_si256(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        unsafe { Self(_mm256_loadu_si256(mem), d) }
     }
 
     #[inline(always)]
@@ -1511,10 +1439,9 @@ impl U8SimdVec for U8VecAvx {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u8]) {
-        assert!(mem.len() >= U8VecAvx::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm256_storeu_si256 supports unaligned stores.
-        unsafe { _mm256_storeu_si256(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx2 is available from the safety invariant on `self.1`.
+        unsafe { _mm256_storeu_si256(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1522,7 +1449,6 @@ impl U8SimdVec for U8VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_2_impl(a: __m256i, b: __m256i, dest: &mut [u8]) {
-            assert!(dest.len() >= 2 * U8VecAvx::LEN);
             // a = [A0..A15 | A16..A31]
             // b = [B0..B15 | B16..B31]
             let lo = _mm256_unpacklo_epi8(a, b); // [A0 B0..A7 B7 | A16 B16..A23 B23]
@@ -1533,12 +1459,9 @@ impl U8SimdVec for U8VecAvx {
             // R1 = [A16 B16..A23 B23 | A24 B24..A31 B31]
             let out1 = _mm256_permute2x128_si256::<0x31>(lo, hi);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m256i>();
-                _mm256_storeu_si256(dest_ptr, out0);
-                _mm256_storeu_si256(dest_ptr.add(1), out1);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm256_storeu_si256(d0, out0);
+            _mm256_storeu_si256(d1, out1);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_2_impl(a.0, b.0, dest) }
@@ -1549,8 +1472,6 @@ impl U8SimdVec for U8VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_3_impl(a: __m256i, b: __m256i, c: __m256i, dest: &mut [u8]) {
-            assert!(dest.len() >= 3 * U8VecAvx::LEN);
-
             // In-lane 3-way interleave per 128-bit block using 16-byte broadcasted masks,
             // followed by 3 cross-lane permutes (StoreTransposedBlocks3 pattern).
             let mask_a0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
@@ -1609,13 +1530,10 @@ impl U8SimdVec for U8VecAvx {
             let out1 = _mm256_permute2x128_si256::<0x30>(blk2, blk0);
             let out2 = _mm256_permute2x128_si256::<0x31>(blk1, blk2);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m256i>();
-                _mm256_storeu_si256(dest_ptr, out0);
-                _mm256_storeu_si256(dest_ptr.add(1), out1);
-                _mm256_storeu_si256(dest_ptr.add(2), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm256_storeu_si256(d0, out0);
+            _mm256_storeu_si256(d1, out1);
+            _mm256_storeu_si256(d2, out2);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_3_impl(a.0, b.0, c.0, dest) }
@@ -1632,7 +1550,6 @@ impl U8SimdVec for U8VecAvx {
             d: __m256i,
             dest: &mut [u8],
         ) {
-            assert!(dest.len() >= 4 * U8VecAvx::LEN);
             // First interleave pairs: ab and cd
             let ab_lo = _mm256_unpacklo_epi8(a, b);
             let ab_hi = _mm256_unpackhi_epi8(a, b);
@@ -1651,14 +1568,11 @@ impl U8SimdVec for U8VecAvx {
             let out2 = _mm256_permute2x128_si256::<0x31>(out0_p, out1_p);
             let out3 = _mm256_permute2x128_si256::<0x31>(out2_p, out3_p);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m256i>();
-                _mm256_storeu_si256(dest_ptr, out0);
-                _mm256_storeu_si256(dest_ptr.add(1), out1);
-                _mm256_storeu_si256(dest_ptr.add(2), out2);
-                _mm256_storeu_si256(dest_ptr.add(3), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm256_storeu_si256(d0, out0);
+            _mm256_storeu_si256(d1, out1);
+            _mm256_storeu_si256(d2, out2);
+            _mm256_storeu_si256(d3, out3);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_4_impl(a.0, b.0, c.0, d.0, dest) }
@@ -1675,10 +1589,9 @@ impl U16SimdVec for U16VecAvx {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= U16VecAvx::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm256_loadu_si256 supports unaligned loads.
-        unsafe { Self(_mm256_loadu_si256(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: avx2 is available from the safety invariant on `d`.
+        unsafe { Self(_mm256_loadu_si256(mem), d) }
     }
 
     #[inline(always)]
@@ -1689,10 +1602,9 @@ impl U16SimdVec for U16VecAvx {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u16]) {
-        assert!(mem.len() >= U16VecAvx::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx2 is available
-        // from the safety invariant on `d`. _mm256_storeu_si256 supports unaligned stores.
-        unsafe { _mm256_storeu_si256(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx2 is available from the safety invariant on `self.1`.
+        unsafe { _mm256_storeu_si256(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1700,7 +1612,6 @@ impl U16SimdVec for U16VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_2_impl(a: __m256i, b: __m256i, dest: &mut [u16]) {
-            assert!(dest.len() >= 2 * U16VecAvx::LEN);
             // a = [A0..A7 | A8..A15]
             // b = [B0..B7 | B8..B15]
             let lo = _mm256_unpacklo_epi16(a, b); // [A0 B0..A3 B3 | A8 B8..A11 B11]
@@ -1711,12 +1622,9 @@ impl U16SimdVec for U16VecAvx {
             // R1 = [A8 B8..A15 B15]
             let out1 = _mm256_permute2x128_si256::<0x31>(lo, hi);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m256i>();
-                _mm256_storeu_si256(dest_ptr, out0);
-                _mm256_storeu_si256(dest_ptr.add(1), out1);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm256_storeu_si256(d0, out0);
+            _mm256_storeu_si256(d1, out1);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_2_impl(a.0, b.0, dest) }
@@ -1727,8 +1635,6 @@ impl U16SimdVec for U16VecAvx {
         #[target_feature(enable = "avx2")]
         #[inline]
         fn store_interleaved_3_impl(a: __m256i, b: __m256i, c: __m256i, dest: &mut [u16]) {
-            assert!(dest.len() >= 3 * U16VecAvx::LEN);
-
             // In-lane 3-way interleave per 128-bit block using 16-byte broadcasted masks,
             // followed by 3 cross-lane permutes (StoreTransposedBlocks3 pattern).
             let mask_a0 = _mm256_broadcastsi128_si256(_mm_setr_epi8(
@@ -1787,13 +1693,10 @@ impl U16SimdVec for U16VecAvx {
             let out1 = _mm256_permute2x128_si256::<0x30>(blk2, blk0);
             let out2 = _mm256_permute2x128_si256::<0x31>(blk1, blk2);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m256i>();
-                _mm256_storeu_si256(dest_ptr, out0);
-                _mm256_storeu_si256(dest_ptr.add(1), out1);
-                _mm256_storeu_si256(dest_ptr.add(2), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm256_storeu_si256(d0, out0);
+            _mm256_storeu_si256(d1, out1);
+            _mm256_storeu_si256(d2, out2);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_3_impl(a.0, b.0, c.0, dest) }
@@ -1810,7 +1713,6 @@ impl U16SimdVec for U16VecAvx {
             d: __m256i,
             dest: &mut [u16],
         ) {
-            assert!(dest.len() >= 4 * U16VecAvx::LEN);
             // First interleave pairs: ab and cd
             let ab_lo = _mm256_unpacklo_epi16(a, b);
             let ab_hi = _mm256_unpackhi_epi16(a, b);
@@ -1829,14 +1731,11 @@ impl U16SimdVec for U16VecAvx {
             let out2 = _mm256_permute2x128_si256::<0x31>(out0_p, out1_p);
             let out3 = _mm256_permute2x128_si256::<0x31>(out2_p, out3_p);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m256i` is valid. _mm256_storeu_si256 supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m256i>();
-                _mm256_storeu_si256(dest_ptr, out0);
-                _mm256_storeu_si256(dest_ptr.add(1), out1);
-                _mm256_storeu_si256(dest_ptr.add(2), out2);
-                _mm256_storeu_si256(dest_ptr.add(3), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm256_storeu_si256(d0, out0);
+            _mm256_storeu_si256(d1, out1);
+            _mm256_storeu_si256(d2, out2);
+            _mm256_storeu_si256(d3, out3);
         }
         // SAFETY: avx2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_4_impl(a.0, b.0, c.0, d.0, dest) }

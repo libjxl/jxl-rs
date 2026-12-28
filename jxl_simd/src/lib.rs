@@ -21,6 +21,12 @@ mod aarch64;
 mod wasm32;
 
 pub mod float16;
+#[cfg(any(
+    all(target_arch = "aarch64", feature = "neon"),
+    all(target_arch = "wasm32", feature = "simd128"),
+    all(target_arch = "x86_64", feature = "sse42"),
+))]
+mod mem;
 pub mod scalar;
 
 #[cfg(all(target_arch = "aarch64", feature = "neon"))]
@@ -1142,6 +1148,100 @@ mod test {
         }
     }
     test_all_instruction_sets!(test_store_interleaved_8);
+
+    // Panics abort on wasm32, so they cannot be caught there.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn test_short_slices_panic<D: SimdDescriptor>(d: D) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        // Calls `f` with a slice of `len` elements, then with one that is an element too short.
+        fn check<T: Copy + Default>(name: &str, len: usize, f: impl Fn(&mut [T])) {
+            let mut mem = vec![T::default(); len];
+            f(&mut mem);
+            let short = &mut mem[..len - 1];
+            let res = catch_unwind(AssertUnwindSafe(|| f(short)));
+            assert!(res.is_err(), "{name} accepted a slice that is too short");
+        }
+
+        let len = D::F32Vec::LEN;
+        let v = D::F32Vec::splat(d, 1.0);
+        check("f32 load", len, |m| _ = D::F32Vec::load(d, m));
+        check("f32 store", len, |m| v.store(m));
+        check("f32 load 2", 2 * len, |m| {
+            _ = D::F32Vec::load_deinterleaved_2(d, m)
+        });
+        check("f32 load 3", 3 * len, |m| {
+            _ = D::F32Vec::load_deinterleaved_3(d, m)
+        });
+        check("f32 load 4", 4 * len, |m| {
+            _ = D::F32Vec::load_deinterleaved_4(d, m)
+        });
+        check("f32 store 2", 2 * len, |m| {
+            D::F32Vec::store_interleaved_2(v, v, m)
+        });
+        check("f32 store 3", 3 * len, |m| {
+            D::F32Vec::store_interleaved_3(v, v, v, m)
+        });
+        check("f32 store 4", 4 * len, |m| {
+            D::F32Vec::store_interleaved_4(v, v, v, v, m)
+        });
+        check("f32 store 8", 8 * len, |m| {
+            D::F32Vec::store_interleaved_8(v, v, v, v, v, v, v, v, m)
+        });
+        check("f32 to u8", len, |m| v.round_store_u8(m));
+        check("f32 to u16", len, |m| v.round_store_u16(m));
+        check("f32 to f16", len, |m| v.store_f16_bits(m));
+        check("f16 to f32", len, |m| _ = D::F32Vec::load_f16_bits(d, m));
+
+        let len = D::I32Vec::LEN;
+        let v = D::I32Vec::splat(d, 1);
+        check("i32 load", len, |m| _ = D::I32Vec::load(d, m));
+        check("i16 to i32", len, |m| _ = D::I32Vec::load_from_i16(d, m));
+        check("u16 to i32", len, |m| _ = D::I32Vec::load_from_u16(d, m));
+        check("i32 store", len, |m| v.store(m));
+        check("i32 to u16", len, |m| v.store_u16(m));
+        check("i32 to u8", len, |m| v.store_u8(m));
+
+        let len = D::I16Vec::LEN;
+        let v = D::I16Vec::splat(d, 1);
+        check("i16 load", len, |m| _ = D::I16Vec::load(d, m));
+        check("i16 store", len, |m| v.store(m));
+        check("i16 to u8", len, |m| v.store_u8(m));
+
+        let len = D::U64Vec::LEN;
+        check("u64 load", len, |m| _ = D::U64Vec::load(d, m));
+        check("u64 store", len, |m| D::U64Vec::splat(d, 1).store(m));
+
+        let len = D::U8Vec::LEN;
+        let v = D::U8Vec::splat(d, 1);
+        check("u8 load", len, |m| _ = D::U8Vec::load(d, m));
+        check("u8 store", len, |m| v.store(m));
+        check("u8 store 2", 2 * len, |m| {
+            D::U8Vec::store_interleaved_2(v, v, m)
+        });
+        check("u8 store 3", 3 * len, |m| {
+            D::U8Vec::store_interleaved_3(v, v, v, m)
+        });
+        check("u8 store 4", 4 * len, |m| {
+            D::U8Vec::store_interleaved_4(v, v, v, v, m)
+        });
+
+        let len = D::U16Vec::LEN;
+        let v = D::U16Vec::splat(d, 1);
+        check("u16 load", len, |m| _ = D::U16Vec::load(d, m));
+        check("u16 store", len, |m| v.store(m));
+        check("u16 store 2", 2 * len, |m| {
+            D::U16Vec::store_interleaved_2(v, v, m)
+        });
+        check("u16 store 3", 3 * len, |m| {
+            D::U16Vec::store_interleaved_3(v, v, v, m)
+        });
+        check("u16 store 4", 4 * len, |m| {
+            D::U16Vec::store_interleaved_4(v, v, v, v, m)
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    test_all_instruction_sets!(test_short_slices_panic);
 
     fn test_load_deinterleaved_2<D: SimdDescriptor>(d: D) {
         let len = D::F32Vec::LEN;

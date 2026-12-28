@@ -11,6 +11,8 @@ pub(super) mod avx;
 #[cfg(feature = "avx512")]
 pub(super) mod avx512;
 #[cfg(feature = "sse42")]
+mod mem;
+#[cfg(feature = "sse42")]
 pub(super) mod sse42;
 
 #[macro_export]

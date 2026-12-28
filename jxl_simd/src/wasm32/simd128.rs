@@ -12,6 +12,11 @@ use std::ops::{
 use super::super::{
     F32SimdVec, I16SimdVec, I32SimdVec, SimdDescriptor, SimdMask, SimdMask16, U8SimdVec, U16SimdVec,
 };
+use super::mem::{
+    i32x4_load_extend_i16x4, u32x4_load_extend_u16x4, v128_load, v128_store, v128_store32_lane,
+    v128_store64_lane,
+};
+use crate::mem::{chunks, chunks_mut};
 use crate::{U32SimdVec, U64SimdVec, impl_i16_array_interface};
 
 #[derive(Clone, Copy, Debug)]
@@ -99,36 +104,29 @@ impl F32SimdVec for F32VecSimd128 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[f32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        Self(unsafe { v128_load(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        Self(v128_load(mem), d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [f32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { v128_store(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        v128_store(mem, self.0)
     }
 
     #[inline(always)]
     fn store_interleaved_2(a: Self, b: Self, dest: &mut [f32]) {
-        assert!(dest.len() >= 2 * Self::LEN);
         // a = [a0, a1, a2, a3], b = [b0, b1, b2, b3]
         // out0 = [a0, b0, a1, b1], out1 = [a2, b2, a3, b3]
         let lo = i32x4_shuffle::<0, 4, 1, 5>(a.0, b.0);
         let hi = i32x4_shuffle::<2, 6, 3, 7>(a.0, b.0);
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, lo);
-            v128_store(ptr.add(1), hi);
-        }
+        let [d0, d1] = chunks_mut(dest);
+        v128_store(d0, lo);
+        v128_store(d1, hi);
     }
 
     #[inline(always)]
     fn store_interleaved_3(a: Self, b: Self, c: Self, dest: &mut [f32]) {
-        assert!(dest.len() >= 3 * Self::LEN);
         // a = [a0, a1, a2, a3], b = [b0, b1, b2, b3], c = [c0, c1, c2, c3]
         // out0 = [a0, b0, c0, a1], out1 = [b1, c1, a2, b2], out2 = [c2, a3, b3, c3]
         let ab_lo = i32x4_shuffle::<0, 4, 1, 5>(a.0, b.0); // [a0, b0, a1, b1]
@@ -138,18 +136,14 @@ impl F32SimdVec for F32VecSimd128 {
         let out1 = i32x4_shuffle::<0, 1, 4, 5>(tmp1, ab_hi); // [b1, c1, a2, b2]
         let out2 = i32x4_shuffle::<6, 2, 3, 7>(ab_hi, c.0); // [c2, a3, b3, c3]
 
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, out0);
-            v128_store(ptr.add(1), out1);
-            v128_store(ptr.add(2), out2);
-        }
+        let [d0, d1, d2] = chunks_mut(dest);
+        v128_store(d0, out0);
+        v128_store(d1, out1);
+        v128_store(d2, out2);
     }
 
     #[inline(always)]
     fn store_interleaved_4(a: Self, b: Self, c: Self, d: Self, dest: &mut [f32]) {
-        assert!(dest.len() >= 4 * Self::LEN);
         // a = [a0,a1,a2,a3], b = [b0,b1,b2,b3], c = [c0,c1,c2,c3], d = [d0,d1,d2,d3]
         // out = [a0,b0,c0,d0, a1,b1,c1,d1, a2,b2,c2,d2, a3,b3,c3,d3]
         // Stage 1: interleave pairs
@@ -164,14 +158,11 @@ impl F32SimdVec for F32VecSimd128 {
         let out2 = i64x2_shuffle::<0, 2>(ab_hi, cd_hi); // [a2, b2, c2, d2]
         let out3 = i64x2_shuffle::<1, 3>(ab_hi, cd_hi); // [a3, b3, c3, d3]
 
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, out0);
-            v128_store(ptr.add(1), out1);
-            v128_store(ptr.add(2), out2);
-            v128_store(ptr.add(3), out3);
-        }
+        let [d0, d1, d2, d3] = chunks_mut(dest);
+        v128_store(d0, out0);
+        v128_store(d1, out1);
+        v128_store(d2, out2);
+        v128_store(d3, out3);
     }
 
     #[inline(always)]
@@ -186,8 +177,6 @@ impl F32SimdVec for F32VecSimd128 {
         h: Self,
         dest: &mut [f32],
     ) {
-        assert!(dest.len() >= 8 * Self::LEN);
-
         // Interleave adjacent pairs
         let ab_lo = i32x4_shuffle::<0, 4, 1, 5>(a.0, b.0);
         let ab_hi = i32x4_shuffle::<2, 6, 3, 7>(a.0, b.0);
@@ -208,31 +197,23 @@ impl F32SimdVec for F32VecSimd128 {
         let efgh_2 = i64x2_shuffle::<0, 2>(ef_hi, gh_hi);
         let efgh_3 = i64x2_shuffle::<1, 3>(ef_hi, gh_hi);
 
-        // SAFETY: we just checked that dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, abcd_0);
-            v128_store(ptr.add(1), efgh_0);
-            v128_store(ptr.add(2), abcd_1);
-            v128_store(ptr.add(3), efgh_1);
-            v128_store(ptr.add(4), abcd_2);
-            v128_store(ptr.add(5), efgh_2);
-            v128_store(ptr.add(6), abcd_3);
-            v128_store(ptr.add(7), efgh_3);
-        }
+        let [d0, d1, d2, d3, d4, d5, d6, d7] = chunks_mut(dest);
+        v128_store(d0, abcd_0);
+        v128_store(d1, efgh_0);
+        v128_store(d2, abcd_1);
+        v128_store(d3, efgh_1);
+        v128_store(d4, abcd_2);
+        v128_store(d5, efgh_2);
+        v128_store(d6, abcd_3);
+        v128_store(d7, efgh_3);
     }
 
     #[inline(always)]
     fn load_deinterleaved_2(d: Self::Descriptor, src: &[f32]) -> (Self, Self) {
-        assert!(src.len() >= 2 * Self::LEN);
         // src = [a0, b0, a1, b1, a2, b2, a3, b3]
-        // SAFETY: we just checked that `src` has enough space.
-        let (lo, hi) = unsafe {
-            (
-                v128_load(src.as_ptr().cast()),        // [a0, b0, a1, b1]
-                v128_load(src.as_ptr().add(4).cast()), // [a2, b2, a3, b3]
-            )
-        };
+        let [s0, s1] = chunks(src);
+        let lo = v128_load(s0); // [a0, b0, a1, b1]
+        let hi = v128_load(s1); // [a2, b2, a3, b3]
         let a = i32x4_shuffle::<0, 2, 4, 6>(lo, hi); // [a0, a1, a2, a3]
         let b = i32x4_shuffle::<1, 3, 5, 7>(lo, hi); // [b0, b1, b2, b3]
         (Self(a, d), Self(b, d))
@@ -240,17 +221,12 @@ impl F32SimdVec for F32VecSimd128 {
 
     #[inline(always)]
     fn load_deinterleaved_3(d: Self::Descriptor, src: &[f32]) -> (Self, Self, Self) {
-        assert!(src.len() >= 3 * Self::LEN);
         // src = [a0,b0,c0, a1,b1,c1, a2,b2,c2, a3,b3,c3]
         // v0 = [a0, b0, c0, a1], v1 = [b1, c1, a2, b2], v2 = [c2, a3, b3, c3]
-        // SAFETY: we just checked that `src` has enough space.
-        let (v0, v1, v2) = unsafe {
-            (
-                v128_load(src.as_ptr().cast()),
-                v128_load(src.as_ptr().add(4).cast()),
-                v128_load(src.as_ptr().add(8).cast()),
-            )
-        };
+        let [s0, s1, s2] = chunks(src);
+        let v0 = v128_load(s0);
+        let v1 = v128_load(s1);
+        let v2 = v128_load(s2);
 
         // a = [a0, a1, a2, a3] = v0[0], v0[3], v1[2], v2[1]
         let a01 = i32x4_shuffle::<0, 3, 0, 0>(v0, v0); // [a0, a1, ?, ?]
@@ -272,17 +248,12 @@ impl F32SimdVec for F32VecSimd128 {
 
     #[inline(always)]
     fn load_deinterleaved_4(d: Self::Descriptor, src: &[f32]) -> (Self, Self, Self, Self) {
-        assert!(src.len() >= 4 * Self::LEN);
         // src = [a0,b0,c0,d0, a1,b1,c1,d1, a2,b2,c2,d2, a3,b3,c3,d3]
-        // SAFETY: we just checked that `src` has enough space.
-        let (v0, v1, v2, v3) = unsafe {
-            (
-                v128_load(src.as_ptr().cast()),         // [a0, b0, c0, d0]
-                v128_load(src.as_ptr().add(4).cast()),  // [a1, b1, c1, d1]
-                v128_load(src.as_ptr().add(8).cast()),  // [a2, b2, c2, d2]
-                v128_load(src.as_ptr().add(12).cast()), // [a3, b3, c3, d3]
-            )
-        };
+        let [s0, s1, s2, s3] = chunks(src);
+        let v0 = v128_load(s0); // [a0, b0, c0, d0]
+        let v1 = v128_load(s1); // [a1, b1, c1, d1]
+        let v2 = v128_load(s2); // [a2, b2, c2, d2]
+        let v3 = v128_load(s3); // [a3, b3, c3, d3]
 
         // Stage 1: interleave pairs
         let ac02 = i32x4_shuffle::<0, 4, 2, 6>(v0, v1); // [a0, a1, c0, c1]
@@ -420,7 +391,6 @@ impl F32SimdVec for F32VecSimd128 {
 
     #[inline(always)]
     fn round_store_u8(self, dest: &mut [u8]) {
-        assert!(dest.len() >= F32VecSimd128::LEN);
         let rounded = f32x4_nearest(self.0);
         #[cfg(target_feature = "relaxed-simd")]
         let i32s = i32x4_relaxed_trunc_f32x4(rounded);
@@ -430,13 +400,12 @@ impl F32SimdVec for F32VecSimd128 {
         let i16s = i16x8_narrow_i32x4(i32s, i32s);
         // Saturate i16 -> u8 (signed-to-unsigned narrow, clamping to [0, 255])
         let u8s = u8x16_narrow_i16x8(i16s, i16s);
-        // SAFETY: we checked dest has enough space.
-        unsafe { v128_store32_lane::<0>(u8s, dest.as_mut_ptr().cast()) }
+        let [dest] = chunks_mut(dest);
+        v128_store32_lane::<0>(u8s, dest)
     }
 
     #[inline(always)]
     fn round_store_u16(self, dest: &mut [u16]) {
-        assert!(dest.len() >= F32VecSimd128::LEN);
         let rounded = f32x4_nearest(self.0);
         #[cfg(target_feature = "relaxed-simd")]
         let i32s = i32x4_relaxed_trunc_f32x4(rounded);
@@ -445,13 +414,12 @@ impl F32SimdVec for F32VecSimd128 {
         // Saturate i32 -> u16 (narrow to 16-bit)
         let u16s = u16x8_narrow_i32x4(i32s, i32s);
         // Store lower 8 bytes (4 u16s)
-        // SAFETY: we checked dest has enough space.
-        unsafe { v128_store64_lane::<0>(u16s, dest.as_mut_ptr().cast()) }
+        let [dest] = chunks_mut(dest);
+        v128_store64_lane::<0>(u16s, dest)
     }
 
     #[inline(always)]
     fn store_f16_bits(self, dest: &mut [u16]) {
-        assert!(dest.len() >= Self::LEN);
         let abs = f32x4_abs(self.0);
         let sign = v128_and(u32x4_shr(self.0, 16), u32x4_splat(0x8000));
 
@@ -490,17 +458,14 @@ impl F32SimdVec for F32VecSimd128 {
 
         // Narrow u32->u16 and store
         let packed = i8x16_shuffle::<0, 1, 4, 5, 8, 9, 12, 13, 0, 0, 0, 0, 0, 0, 0, 0>(h, h);
-        // SAFETY: we checked dest has enough space.
-        unsafe {
-            v128_store64_lane::<0>(packed, dest.as_mut_ptr().cast::<u64>());
-        }
+        let [dest] = chunks_mut(dest);
+        v128_store64_lane::<0>(packed, dest);
     }
 
     #[inline(always)]
     fn load_f16_bits(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        let wide = unsafe { u32x4_load_extend_u16x4(mem.as_ptr()) };
+        let [mem] = chunks(mem);
+        let wide = u32x4_load_extend_u16x4(mem);
         let sign = i32x4_shl(v128_and(wide, u32x4_splat(0x8000)), 16);
         let mag = v128_and(wide, u32x4_splat(0x7FFF));
         let mag_shifted = i32x4_shl(mag, 13);
@@ -527,13 +492,9 @@ impl F32SimdVec for F32VecSimd128 {
     fn prepare_table_bf16_8(_d: Simd128Descriptor, table: &[f32; 8]) -> Bf16Table8Simd128 {
         // Convert f32 table to BF16 packed in 128 bits (16 bytes for 8 entries)
         // BF16 is the high 16 bits of f32
-        // SAFETY: `table` has 8 elements, so both loads are in bounds.
-        let (table_lo, table_hi) = unsafe {
-            (
-                v128_load(table.as_ptr().cast()),
-                v128_load(table.as_ptr().add(4).cast()),
-            )
-        };
+        let [table_lo, table_hi] = chunks(table);
+        let table_lo = v128_load(table_lo);
+        let table_hi = v128_load(table_hi);
 
         // Shift right by 16 to get BF16 values, then narrow to 16-bit
         let lo_shifted = u32x4_shr(table_lo, 16);
@@ -650,30 +611,26 @@ impl I32SimdVec for I32VecSimd128 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        Self(unsafe { v128_load(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        Self(v128_load(mem), d)
     }
 
     #[inline(always)]
     fn load_from_i16(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space (4 * i16 = 8 bytes = 64 bits).
-        Self(unsafe { i32x4_load_extend_i16x4(mem.as_ptr()) }, d)
+        let [mem] = chunks(mem);
+        Self(i32x4_load_extend_i16x4(mem), d)
     }
 
     #[inline(always)]
     fn load_from_u16(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space (4 * u16 = 8 bytes = 64 bits).
-        Self(unsafe { u32x4_load_extend_u16x4(mem.as_ptr()) }, d)
+        let [mem] = chunks(mem);
+        Self(u32x4_load_extend_u16x4(mem), d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { v128_store(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        v128_store(mem, self.0)
     }
 
     #[inline(always)]
@@ -738,26 +695,24 @@ impl I32SimdVec for I32VecSimd128 {
 
     #[inline(always)]
     fn store_u16(self, dest: &mut [u16]) {
-        assert!(dest.len() >= Self::LEN);
         // Truncating narrow: take the lower 16 bits of each 32-bit lane via shuffle.
         // Input bytes: [l0,l1,h0,h1, l2,l3,h2,h3, l4,l5,h4,h5, l6,l7,h6,h7]
         // Output bytes (lower 8): [l0,l1,l2,l3,l4,l5,l6,l7]
         let packed =
             i8x16_shuffle::<0, 1, 4, 5, 8, 9, 12, 13, 0, 0, 0, 0, 0, 0, 0, 0>(self.0, self.0);
-        // SAFETY: we checked that `dest` has enough space.
-        unsafe { v128_store64_lane::<0>(packed, dest.as_mut_ptr().cast()) }
+        let [dest] = chunks_mut(dest);
+        v128_store64_lane::<0>(packed, dest)
     }
 
     #[inline(always)]
     fn store_u8(self, dest: &mut [u8]) {
-        assert!(dest.len() >= Self::LEN);
         // Truncating narrow i32 -> u8: take the lowest byte of each 32-bit lane.
         // Input bytes: [b0,_,_,_, b1,_,_,_, b2,_,_,_, b3,_,_,_]
         // Output bytes (lower 4): [b0, b1, b2, b3]
         let packed =
             i8x16_shuffle::<0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>(self.0, self.0);
-        // SAFETY: we checked that `dest` has enough space.
-        unsafe { v128_store32_lane::<0>(packed, dest.as_mut_ptr().cast()) }
+        let [dest] = chunks_mut(dest);
+        v128_store32_lane::<0>(packed, dest)
     }
 }
 
@@ -870,16 +825,14 @@ impl I16SimdVec for I16VecSimd128 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        Self(unsafe { v128_load(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        Self(v128_load(mem), d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { v128_store(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        v128_store(mem, self.0)
     }
 
     #[inline(always)]
@@ -999,11 +952,10 @@ impl I16SimdVec for I16VecSimd128 {
 
     #[inline(always)]
     fn store_u8(self, dest: &mut [u8]) {
-        assert!(dest.len() >= Self::LEN);
         let packed =
             i8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0>(self.0, self.0);
-        // SAFETY: we checked that `dest` has enough space.
-        unsafe { v128_store64_lane::<0>(packed, dest.as_mut_ptr().cast()) }
+        let [dest] = chunks_mut(dest);
+        v128_store64_lane::<0>(packed, dest)
     }
 }
 
@@ -1142,16 +1094,14 @@ impl U64SimdVec for U64VecSimd128 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u64]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { Self(v128_load(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        Self(v128_load(mem), d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [u64]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { v128_store(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        v128_store(mem, self.0)
     }
 
     #[inline(always)]
@@ -1240,9 +1190,8 @@ impl U8SimdVec for U8VecSimd128 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u8]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        Self(unsafe { v128_load(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        Self(v128_load(mem), d)
     }
 
     #[inline(always)]
@@ -1252,28 +1201,22 @@ impl U8SimdVec for U8VecSimd128 {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u8]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { v128_store(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        v128_store(mem, self.0)
     }
 
     #[inline(always)]
     fn store_interleaved_2(a: Self, b: Self, dest: &mut [u8]) {
-        assert!(dest.len() >= 2 * Self::LEN);
         let lo = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(a.0, b.0);
         let hi =
             i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(a.0, b.0);
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, lo);
-            v128_store(ptr.add(1), hi);
-        }
+        let [d0, d1] = chunks_mut(dest);
+        v128_store(d0, lo);
+        v128_store(d1, hi);
     }
 
     #[inline(always)]
     fn store_interleaved_3(a: Self, b: Self, c: Self, dest: &mut [u8]) {
-        assert!(dest.len() >= 3 * Self::LEN);
         // 3-way byte interleave using 2 shuffles per output vector.
         let ab0 = i8x16_shuffle::<0, 16, 0, 1, 17, 0, 2, 18, 0, 3, 19, 0, 4, 20, 0, 5>(a.0, b.0);
         let out0 =
@@ -1288,18 +1231,14 @@ impl U8SimdVec for U8VecSimd128 {
         let out2 =
             i8x16_shuffle::<26, 1, 2, 27, 4, 5, 28, 7, 8, 29, 10, 11, 30, 13, 14, 31>(ab2, c.0);
 
-        // SAFETY: dest has 3*16 = 48 bytes.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, out0);
-            v128_store(ptr.add(1), out1);
-            v128_store(ptr.add(2), out2);
-        }
+        let [d0, d1, d2] = chunks_mut(dest);
+        v128_store(d0, out0);
+        v128_store(d1, out1);
+        v128_store(d2, out2);
     }
 
     #[inline(always)]
     fn store_interleaved_4(a: Self, b: Self, c: Self, d: Self, dest: &mut [u8]) {
-        assert!(dest.len() >= 4 * Self::LEN);
         // Stage 1: interleave a,b and c,d
         let ab_lo =
             i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(a.0, b.0);
@@ -1322,14 +1261,11 @@ impl U8SimdVec for U8VecSimd128 {
             ab_hi, cd_hi,
         );
 
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, out0);
-            v128_store(ptr.add(1), out1);
-            v128_store(ptr.add(2), out2);
-            v128_store(ptr.add(3), out3);
-        }
+        let [d0, d1, d2, d3] = chunks_mut(dest);
+        v128_store(d0, out0);
+        v128_store(d1, out1);
+        v128_store(d2, out2);
+        v128_store(d3, out3);
     }
 }
 
@@ -1343,9 +1279,8 @@ impl U16SimdVec for U16VecSimd128 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        Self(unsafe { v128_load(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        Self(v128_load(mem), d)
     }
 
     #[inline(always)]
@@ -1355,27 +1290,21 @@ impl U16SimdVec for U16VecSimd128 {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space.
-        unsafe { v128_store(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        v128_store(mem, self.0)
     }
 
     #[inline(always)]
     fn store_interleaved_2(a: Self, b: Self, dest: &mut [u16]) {
-        assert!(dest.len() >= 2 * Self::LEN);
         let lo = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a.0, b.0);
         let hi = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a.0, b.0);
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, lo);
-            v128_store(ptr.add(1), hi);
-        }
+        let [d0, d1] = chunks_mut(dest);
+        v128_store(d0, lo);
+        v128_store(d1, hi);
     }
 
     #[inline(always)]
     fn store_interleaved_3(a: Self, b: Self, c: Self, dest: &mut [u16]) {
-        assert!(dest.len() >= 3 * Self::LEN);
         // 3-way u16 interleave using 2 shuffles per output vector.
         let ab0 = i16x8_shuffle::<0, 8, 0, 1, 9, 0, 2, 10>(a.0, b.0);
         let out0 = i16x8_shuffle::<0, 1, 8, 3, 4, 9, 6, 7>(ab0, c.0);
@@ -1386,18 +1315,14 @@ impl U16SimdVec for U16VecSimd128 {
         let ab2 = i16x8_shuffle::<13, 0, 6, 14, 0, 7, 15, 0>(a.0, b.0);
         let out2 = i16x8_shuffle::<0, 13, 2, 3, 14, 5, 6, 15>(ab2, c.0);
 
-        // SAFETY: dest has 3*8 = 24 u16 elements.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, out0);
-            v128_store(ptr.add(1), out1);
-            v128_store(ptr.add(2), out2);
-        }
+        let [d0, d1, d2] = chunks_mut(dest);
+        v128_store(d0, out0);
+        v128_store(d1, out1);
+        v128_store(d2, out2);
     }
 
     #[inline(always)]
     fn store_interleaved_4(a: Self, b: Self, c: Self, d: Self, dest: &mut [u16]) {
-        assert!(dest.len() >= 4 * Self::LEN);
         // Stage 1: interleave a,b and c,d at 16-bit level
         let ab_lo = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a.0, b.0);
         let ab_hi = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a.0, b.0);
@@ -1410,14 +1335,11 @@ impl U16SimdVec for U16VecSimd128 {
         let out2 = i32x4_shuffle::<0, 4, 1, 5>(ab_hi, cd_hi);
         let out3 = i32x4_shuffle::<2, 6, 3, 7>(ab_hi, cd_hi);
 
-        // SAFETY: dest has enough space.
-        unsafe {
-            let ptr = dest.as_mut_ptr().cast::<v128>();
-            v128_store(ptr, out0);
-            v128_store(ptr.add(1), out1);
-            v128_store(ptr.add(2), out2);
-            v128_store(ptr.add(3), out3);
-        }
+        let [d0, d1, d2, d3] = chunks_mut(dest);
+        v128_store(d0, out0);
+        v128_store(d1, out1);
+        v128_store(d2, out2);
+        v128_store(d3, out3);
     }
 
     #[inline(always)]

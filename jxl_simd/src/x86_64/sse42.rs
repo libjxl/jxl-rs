@@ -12,6 +12,11 @@ use std::ops::{
 use super::super::{
     F32SimdVec, I16SimdVec, I32SimdVec, SimdDescriptor, SimdMask, SimdMask16, U8SimdVec, U16SimdVec,
 };
+use super::mem::{
+    _mm_loadl_epi64, _mm_loadu_ps, _mm_loadu_si128, _mm_storel_epi64, _mm_storeu_ps,
+    _mm_storeu_si128,
+};
+use crate::mem::{chunks, chunks_mut};
 use crate::{U32SimdVec, U64SimdVec, impl_f32_array_interface, impl_i16_array_interface};
 
 // Safety invariant: this type is only ever constructed if sse4.2 is available.
@@ -111,18 +116,16 @@ impl F32SimdVec for F32VecSse42 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[f32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm_loadu_ps(mem.as_ptr()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm_loadu_ps(mem) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [f32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm_storeu_ps(mem.as_mut_ptr(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `self.1`.
+        unsafe { _mm_storeu_ps(mem, self.0) }
     }
 
     #[inline(always)]
@@ -130,17 +133,13 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_2_impl(a: __m128, b: __m128, dest: &mut [f32]) {
-            assert!(dest.len() >= 2 * F32VecSse42::LEN);
             // a = [a0, a1, a2, a3], b = [b0, b1, b2, b3]
             // lo = [a0, b0, a1, b1], hi = [a2, b2, a3, b3]
             let lo = _mm_unpacklo_ps(a, b);
             let hi = _mm_unpackhi_ps(a, b);
-            // SAFETY: `dest` has enough space.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm_storeu_ps(dest_ptr, lo);
-                _mm_storeu_ps(dest_ptr.add(4), hi);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm_storeu_ps(d0, lo);
+            _mm_storeu_ps(d1, hi);
         }
 
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
@@ -152,7 +151,6 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_3_impl(a: __m128, b: __m128, c: __m128, dest: &mut [f32]) {
-            assert!(dest.len() >= 3 * F32VecSse42::LEN);
             // Input vectors:
             // a = [a0, a1, a2, a3]
             // b = [b0, b1, b2, b3]
@@ -181,13 +179,10 @@ impl F32SimdVec for F32VecSse42 {
             );
 
             // Store the results
-            // SAFETY: `dest` has enough space.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm_storeu_ps(dest_ptr, out0);
-                _mm_storeu_ps(dest_ptr.add(4), out1);
-                _mm_storeu_ps(dest_ptr.add(8), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm_storeu_ps(d0, out0);
+            _mm_storeu_ps(d1, out1);
+            _mm_storeu_ps(d2, out2);
         }
 
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
@@ -199,7 +194,6 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_4_impl(a: __m128, b: __m128, c: __m128, d: __m128, dest: &mut [f32]) {
-            assert!(dest.len() >= 4 * F32VecSse42::LEN);
             // First interleave pairs: ab and cd
             let ab_lo = _mm_unpacklo_ps(a, b); // [a0, b0, a1, b1]
             let ab_hi = _mm_unpackhi_ps(a, b); // [a2, b2, a3, b3]
@@ -212,14 +206,11 @@ impl F32SimdVec for F32VecSse42 {
             let out2 = _mm_castpd_ps(_mm_unpacklo_pd(_mm_castps_pd(ab_hi), _mm_castps_pd(cd_hi))); // [a2, b2, c2, d2]
             let out3 = _mm_castpd_ps(_mm_unpackhi_pd(_mm_castps_pd(ab_hi), _mm_castps_pd(cd_hi))); // [a3, b3, c3, d3]
 
-            // SAFETY: `dest` has enough space.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm_storeu_ps(dest_ptr, out0);
-                _mm_storeu_ps(dest_ptr.add(4), out1);
-                _mm_storeu_ps(dest_ptr.add(8), out2);
-                _mm_storeu_ps(dest_ptr.add(12), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm_storeu_ps(d0, out0);
+            _mm_storeu_ps(d1, out1);
+            _mm_storeu_ps(d2, out2);
+            _mm_storeu_ps(d3, out3);
         }
 
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
@@ -251,7 +242,6 @@ impl F32SimdVec for F32VecSse42 {
             h: __m128,
             dest: &mut [f32],
         ) {
-            assert!(dest.len() >= 8 * F32VecSse42::LEN);
             // For 4-wide vectors storing 8 interleaved, we need 32 elements output
             // Output: [a0,b0,c0,d0,e0,f0,g0,h0, a1,b1,c1,d1,e1,f1,g1,h1, ...]
             let ab_lo = _mm_unpacklo_ps(a, b);
@@ -272,18 +262,15 @@ impl F32SimdVec for F32VecSse42 {
             let efgh_2 = _mm_castpd_ps(_mm_unpacklo_pd(_mm_castps_pd(ef_hi), _mm_castps_pd(gh_hi)));
             let efgh_3 = _mm_castpd_ps(_mm_unpackhi_pd(_mm_castps_pd(ef_hi), _mm_castps_pd(gh_hi)));
 
-            // SAFETY: we just checked that dest has enough space.
-            unsafe {
-                let ptr = dest.as_mut_ptr();
-                _mm_storeu_ps(ptr, abcd_0);
-                _mm_storeu_ps(ptr.add(4), efgh_0);
-                _mm_storeu_ps(ptr.add(8), abcd_1);
-                _mm_storeu_ps(ptr.add(12), efgh_1);
-                _mm_storeu_ps(ptr.add(16), abcd_2);
-                _mm_storeu_ps(ptr.add(20), efgh_2);
-                _mm_storeu_ps(ptr.add(24), abcd_3);
-                _mm_storeu_ps(ptr.add(28), efgh_3);
-            }
+            let [d0, d1, d2, d3, d4, d5, d6, d7] = chunks_mut(dest);
+            _mm_storeu_ps(d0, abcd_0);
+            _mm_storeu_ps(d1, efgh_0);
+            _mm_storeu_ps(d2, abcd_1);
+            _mm_storeu_ps(d3, efgh_1);
+            _mm_storeu_ps(d4, abcd_2);
+            _mm_storeu_ps(d5, efgh_2);
+            _mm_storeu_ps(d6, abcd_3);
+            _mm_storeu_ps(d7, efgh_3);
         }
 
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
@@ -295,16 +282,11 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn load_deinterleaved_2_impl(src: &[f32]) -> (__m128, __m128) {
-            assert!(src.len() >= 2 * F32VecSse42::LEN);
             // Input: [a0, b0, a1, b1, a2, b2, a3, b3]
             // Output: a = [a0, a1, a2, a3], b = [b0, b1, b2, b3]
-            // SAFETY: we just checked that src has enough space.
-            let (in0, in1) = unsafe {
-                (
-                    _mm_loadu_ps(src.as_ptr()),        // [a0, b0, a1, b1]
-                    _mm_loadu_ps(src.as_ptr().add(4)), // [a2, b2, a3, b3]
-                )
-            };
+            let [s0, s1] = chunks(src);
+            let in0 = _mm_loadu_ps(s0); // [a0, b0, a1, b1]
+            let in1 = _mm_loadu_ps(s1); // [a2, b2, a3, b3]
 
             // Shuffle to separate a and b components
             let a = _mm_shuffle_ps::<0x88>(in0, in1); // [a0, a1, a2, a3]
@@ -323,18 +305,13 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn load_deinterleaved_3_impl(src: &[f32]) -> (__m128, __m128, __m128) {
-            assert!(src.len() >= 3 * F32VecSse42::LEN);
             // Input: [a0, b0, c0, a1, b1, c1, a2, b2, c2, a3, b3, c3]
             // Output: a = [a0, a1, a2, a3], b = [b0, b1, b2, b3], c = [c0, c1, c2, c3]
 
-            // SAFETY: we just checked that src has enough space.
-            let (in0, in1, in2) = unsafe {
-                (
-                    _mm_loadu_ps(src.as_ptr()),        // [a0, b0, c0, a1]
-                    _mm_loadu_ps(src.as_ptr().add(4)), // [b1, c1, a2, b2]
-                    _mm_loadu_ps(src.as_ptr().add(8)), // [c2, a3, b3, c3]
-                )
-            };
+            let [s0, s1, s2] = chunks(src);
+            let in0 = _mm_loadu_ps(s0); // [a0, b0, c0, a1]
+            let in1 = _mm_loadu_ps(s1); // [b1, c1, a2, b2]
+            let in2 = _mm_loadu_ps(s2); // [c2, a3, b3, c3]
 
             // Extract using shuffles.
             // _mm_shuffle_ps(a, b, imm8): result[0:1] from a, result[2:3] from b
@@ -373,18 +350,13 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn load_deinterleaved_4_impl(src: &[f32]) -> (__m128, __m128, __m128, __m128) {
-            assert!(src.len() >= 4 * F32VecSse42::LEN);
             // Input: [a0, b0, c0, d0, a1, b1, c1, d1, a2, b2, c2, d2, a3, b3, c3, d3]
             // Output: a = [a0, a1, a2, a3], b = [b0, b1, b2, b3], c = [c0, c1, c2, c3], d = [d0, d1, d2, d3]
-            // SAFETY: we just checked that src has enough space.
-            let (in0, in1, in2, in3) = unsafe {
-                (
-                    _mm_loadu_ps(src.as_ptr()),         // [a0, b0, c0, d0]
-                    _mm_loadu_ps(src.as_ptr().add(4)),  // [a1, b1, c1, d1]
-                    _mm_loadu_ps(src.as_ptr().add(8)),  // [a2, b2, c2, d2]
-                    _mm_loadu_ps(src.as_ptr().add(12)), // [a3, b3, c3, d3]
-                )
-            };
+            let [s0, s1, s2, s3] = chunks(src);
+            let in0 = _mm_loadu_ps(s0); // [a0, b0, c0, d0]
+            let in1 = _mm_loadu_ps(s1); // [a1, b1, c1, d1]
+            let in2 = _mm_loadu_ps(s2); // [a2, b2, c2, d2]
+            let in3 = _mm_loadu_ps(s3); // [a3, b3, c3, d3]
 
             // This is effectively a 4x4 matrix transpose
             // First interleave pairs
@@ -491,13 +463,9 @@ impl F32SimdVec for F32VecSse42 {
         fn prepare_impl(table: &[f32; 8]) -> __m128i {
             // Convert f32 table to BF16 packed in 128 bits (16 bytes for 8 entries)
             // BF16 is the high 16 bits of f32
-            // SAFETY: table has exactly 8 elements and sse4.2 is available from target_feature
-            let (table_lo, table_hi) = unsafe {
-                (
-                    _mm_loadu_ps(table.as_ptr()),
-                    _mm_loadu_ps(table.as_ptr().add(4)),
-                )
-            };
+            let [s0, s1] = chunks(table);
+            let table_lo = _mm_loadu_ps(s0);
+            let table_hi = _mm_loadu_ps(s1);
             let table_lo_i32 = _mm_castps_si128(table_lo);
             let table_hi_i32 = _mm_castps_si128(table_hi);
 
@@ -553,7 +521,6 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn round_store_u8_impl(v: __m128, dest: &mut [u8]) {
-            assert!(dest.len() >= F32VecSse42::LEN);
             // Convert to i32 using default MXCSR round-to-nearest-even.
             let i32s = _mm_cvtps_epi32(v);
             // Pack signed i32 -> signed i16 -> unsigned u8 (saturates full i32 range to [0, 255]).
@@ -561,15 +528,8 @@ impl F32SimdVec for F32VecSse42 {
             let u8s = _mm_packus_epi16(i16s, i16s);
             // Store lower 4 bytes
             let val = _mm_cvtsi128_si32(u8s);
-            let bytes = val.to_ne_bytes();
-            // SAFETY:
-            // 1. `src` (bytes.as_ptr()) is valid for 4 bytes as it is a local [u8; 4].
-            // 2. `dst` (dest.as_mut_ptr()) is valid for 4 bytes because dest.len() >= 4.
-            // 3. `src` and `dst` are properly aligned for u8 (alignment 1).
-            // 4. `src` and `dst` do not overlap as `src` is a local stack array.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.as_mut_ptr().cast::<u8>(), 4);
-            }
+            let [dest] = chunks_mut(dest);
+            *dest = val.to_ne_bytes();
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { round_store_u8_impl(self.0, dest) }
@@ -580,22 +540,13 @@ impl F32SimdVec for F32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn round_store_u16_impl(v: __m128, dest: &mut [u16]) {
-            assert!(dest.len() >= F32VecSse42::LEN);
             // Convert to i32 using default MXCSR round-to-nearest-even.
             let i32s = _mm_cvtps_epi32(v);
             // Pack i32 -> u16 (use same vector twice, take lower half)
             let u16s = _mm_packus_epi32(i32s, i32s);
             // Store lower 8 bytes (4 u16s)
-            let val = _mm_cvtsi128_si64(u16s);
-            let bytes = val.to_ne_bytes();
-            // SAFETY:
-            // 1. `src` (bytes.as_ptr()) is valid for 8 bytes as it is a local [u8; 8].
-            // 2. `dst` (dest.as_mut_ptr()) is valid for 8 bytes because dest.len() >= 4 and each element is 2 bytes.
-            // 3. `src` and `dst` are properly aligned for u8 (alignment 1).
-            // 4. `src` and `dst` do not overlap as `src` is a local stack array.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.as_mut_ptr().cast::<u8>(), 8);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm_storel_epi64(dest, u16s);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { round_store_u16_impl(self.0, dest) }
@@ -723,40 +674,30 @@ impl I32SimdVec for I32VecSse42 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm_loadu_si128(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm_loadu_si128(mem) }, d)
     }
 
     #[inline(always)]
     fn load_from_i16(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        Self(
-            unsafe { _mm_cvtepi16_epi32(_mm_loadl_epi64(mem.as_ptr().cast())) },
-            d,
-        )
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm_cvtepi16_epi32(_mm_loadl_epi64(mem)) }, d)
     }
 
     #[inline(always)]
     fn load_from_u16(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        Self(
-            unsafe { _mm_cvtepu16_epi32(_mm_loadl_epi64(mem.as_ptr().cast())) },
-            d,
-        )
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm_cvtepu16_epi32(_mm_loadl_epi64(mem)) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm_storeu_si128(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `self.1`.
+        unsafe { _mm_storeu_si128(mem, self.0) }
     }
 
     #[inline(always)]
@@ -835,21 +776,12 @@ impl I32SimdVec for I32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_u16_impl(v: __m128i, dest: &mut [u16]) {
-            assert!(dest.len() >= I32VecSse42::LEN);
             // Truncate i32 -> u16 using shuffle
             let shuffle_mask =
                 _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1);
             let u16s = _mm_shuffle_epi8(v, shuffle_mask);
-            let val = _mm_cvtsi128_si64(u16s);
-            let bytes = val.to_ne_bytes();
-            // SAFETY:
-            // 1. `src` (bytes.as_ptr()) is valid for 8 bytes as it is a local [u8; 8].
-            // 2. `dst` (dest.as_mut_ptr()) is valid for 8 bytes because dest.len() >= 4 and each element is 2 bytes.
-            // 3. `src` and `dst` are properly aligned for u8 (alignment 1).
-            // 4. `src` and `dst` do not overlap as `src` is a local stack array.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.as_mut_ptr().cast::<u8>(), 8);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm_storel_epi64(dest, u16s);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_u16_impl(self.0, dest) }
@@ -860,22 +792,14 @@ impl I32SimdVec for I32VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_u8_impl(v: __m128i, dest: &mut [u8]) {
-            assert!(dest.len() >= I32VecSse42::LEN);
             // Truncate i32 -> u8 using shuffle
             let shuffle_mask =
                 _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
             let u8s = _mm_shuffle_epi8(v, shuffle_mask);
             // Store lower 4 bytes
             let val = _mm_cvtsi128_si32(u8s);
-            let bytes = val.to_ne_bytes();
-            // SAFETY:
-            // 1. `src` (bytes.as_ptr()) is valid for 4 bytes as it is a local [u8; 4].
-            // 2. `dst` (dest.as_mut_ptr()) is valid for 4 bytes because dest.len() >= 4.
-            // 3. `src` and `dst` are properly aligned for u8 (alignment 1).
-            // 4. `src` and `dst` do not overlap as `src` is a local stack array.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.as_mut_ptr().cast::<u8>(), 4);
-            }
+            let [dest] = chunks_mut(dest);
+            *dest = val.to_ne_bytes();
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_u8_impl(self.0, dest) }
@@ -978,18 +902,16 @@ impl I16SimdVec for I16VecSse42 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm_loadu_si128(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        Self(unsafe { _mm_loadu_si128(mem) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm_storeu_si128(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `self.1`.
+        unsafe { _mm_storeu_si128(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1249,18 +1171,16 @@ impl U64SimdVec for U64VecSse42 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u64]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse2 is available
-        // from the safety invariant on `d`.
-        unsafe { Self(_mm_loadu_si128(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        unsafe { Self(_mm_loadu_si128(mem), d) }
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [u64]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm_storeu_si128(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `self.1`.
+        unsafe { _mm_storeu_si128(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1343,10 +1263,9 @@ impl U8SimdVec for U8VecSse42 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u8]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        unsafe { Self(_mm_loadu_si128(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        unsafe { Self(_mm_loadu_si128(mem), d) }
     }
 
     #[inline(always)]
@@ -1357,10 +1276,9 @@ impl U8SimdVec for U8VecSse42 {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u8]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm_storeu_si128(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `self.1`.
+        unsafe { _mm_storeu_si128(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1368,15 +1286,11 @@ impl U8SimdVec for U8VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_2_impl(a: __m128i, b: __m128i, dest: &mut [u8]) {
-            assert!(dest.len() >= 2 * U8VecSse42::LEN);
             let lo = _mm_unpacklo_epi8(a, b);
             let hi = _mm_unpackhi_epi8(a, b);
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m128i` is valid.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m128i>();
-                _mm_storeu_si128(dest_ptr, lo);
-                _mm_storeu_si128(dest_ptr.add(1), hi);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm_storeu_si128(d0, lo);
+            _mm_storeu_si128(d1, hi);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_2_impl(a.0, b.0, dest) }
@@ -1387,8 +1301,6 @@ impl U8SimdVec for U8VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_3_impl(a: __m128i, b: __m128i, c: __m128i, dest: &mut [u8]) {
-            assert!(dest.len() >= 3 * U8VecSse42::LEN);
-
             // Masks for out0
             let mask_a0 = _mm_setr_epi8(0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5);
             let mask_b0 = _mm_setr_epi8(-1, 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1);
@@ -1423,13 +1335,10 @@ impl U8SimdVec for U8VecSse42 {
                 _mm_shuffle_epi8(c, mask_c2),
             );
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m128i` is valid.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m128i>();
-                _mm_storeu_si128(ptr, out0);
-                _mm_storeu_si128(ptr.add(1), out1);
-                _mm_storeu_si128(ptr.add(2), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm_storeu_si128(d0, out0);
+            _mm_storeu_si128(d1, out1);
+            _mm_storeu_si128(d2, out2);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_3_impl(a.0, b.0, c.0, dest) }
@@ -1446,7 +1355,6 @@ impl U8SimdVec for U8VecSse42 {
             d: __m128i,
             dest: &mut [u8],
         ) {
-            assert!(dest.len() >= 4 * U8VecSse42::LEN);
             // First interleave pairs: ab and cd
             let ab_lo = _mm_unpacklo_epi8(a, b);
             let ab_hi = _mm_unpackhi_epi8(a, b);
@@ -1459,14 +1367,11 @@ impl U8SimdVec for U8VecSse42 {
             let out2 = _mm_unpacklo_epi16(ab_hi, cd_hi);
             let out3 = _mm_unpackhi_epi16(ab_hi, cd_hi);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m128i` is valid.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m128i>();
-                _mm_storeu_si128(dest_ptr, out0);
-                _mm_storeu_si128(dest_ptr.add(1), out1);
-                _mm_storeu_si128(dest_ptr.add(2), out2);
-                _mm_storeu_si128(dest_ptr.add(3), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm_storeu_si128(d0, out0);
+            _mm_storeu_si128(d1, out1);
+            _mm_storeu_si128(d2, out2);
+            _mm_storeu_si128(d3, out3);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_4_impl(a.0, b.0, c.0, d.0, dest) }
@@ -1483,10 +1388,9 @@ impl U16SimdVec for U16VecSse42 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `d`.
-        unsafe { Self(_mm_loadu_si128(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `d`.
+        unsafe { Self(_mm_loadu_si128(mem), d) }
     }
 
     #[inline(always)]
@@ -1497,10 +1401,9 @@ impl U16SimdVec for U16VecSse42 {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know sse4.2 is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm_storeu_si128(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: sse4.2 is available from the safety invariant on `self.1`.
+        unsafe { _mm_storeu_si128(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1508,15 +1411,11 @@ impl U16SimdVec for U16VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_2_impl(a: __m128i, b: __m128i, dest: &mut [u16]) {
-            assert!(dest.len() >= 2 * U16VecSse42::LEN);
             let lo = _mm_unpacklo_epi16(a, b);
             let hi = _mm_unpackhi_epi16(a, b);
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m128i` is valid.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m128i>();
-                _mm_storeu_si128(dest_ptr, lo);
-                _mm_storeu_si128(dest_ptr.add(1), hi);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm_storeu_si128(d0, lo);
+            _mm_storeu_si128(d1, hi);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_2_impl(a.0, b.0, dest) }
@@ -1527,8 +1426,6 @@ impl U16SimdVec for U16VecSse42 {
         #[target_feature(enable = "sse4.2")]
         #[inline]
         fn store_interleaved_3_impl(a: __m128i, b: __m128i, c: __m128i, dest: &mut [u16]) {
-            assert!(dest.len() >= 3 * U16VecSse42::LEN);
-
             // Masks for out0
             let mask_a0 = _mm_setr_epi8(0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1);
             let mask_b0 = _mm_setr_epi8(-1, -1, 0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5);
@@ -1563,13 +1460,10 @@ impl U16SimdVec for U16VecSse42 {
                 _mm_shuffle_epi8(c, mask_c2),
             );
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m128i` is valid.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m128i>();
-                _mm_storeu_si128(ptr, out0);
-                _mm_storeu_si128(ptr.add(1), out1);
-                _mm_storeu_si128(ptr.add(2), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm_storeu_si128(d0, out0);
+            _mm_storeu_si128(d1, out1);
+            _mm_storeu_si128(d2, out2);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_3_impl(a.0, b.0, c.0, dest) }
@@ -1586,7 +1480,6 @@ impl U16SimdVec for U16VecSse42 {
             d: __m128i,
             dest: &mut [u16],
         ) {
-            assert!(dest.len() >= 4 * U16VecSse42::LEN);
             // First interleave pairs: ab and cd
             let ab_lo = _mm_unpacklo_epi16(a, b);
             let ab_hi = _mm_unpackhi_epi16(a, b);
@@ -1599,14 +1492,11 @@ impl U16SimdVec for U16VecSse42 {
             let out2 = _mm_unpacklo_epi32(ab_hi, cd_hi);
             let out3 = _mm_unpackhi_epi32(ab_hi, cd_hi);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m128i` is valid.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr().cast::<__m128i>();
-                _mm_storeu_si128(dest_ptr, out0);
-                _mm_storeu_si128(dest_ptr.add(1), out1);
-                _mm_storeu_si128(dest_ptr.add(2), out2);
-                _mm_storeu_si128(dest_ptr.add(3), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm_storeu_si128(d0, out0);
+            _mm_storeu_si128(d1, out1);
+            _mm_storeu_si128(d2, out2);
+            _mm_storeu_si128(d3, out3);
         }
         // SAFETY: sse4.2 is available from the safety invariant on the descriptor.
         unsafe { store_interleaved_4_impl(a.0, b.0, c.0, d.0, dest) }

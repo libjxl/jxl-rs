@@ -7,6 +7,8 @@
 #![allow(clippy::identity_op)]
 
 #[cfg(feature = "neon")]
+mod mem;
+#[cfg(feature = "neon")]
 pub(super) mod neon;
 
 #[macro_export]
