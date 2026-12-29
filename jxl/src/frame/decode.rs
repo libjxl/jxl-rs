@@ -331,7 +331,7 @@ impl Frame {
 
         self.header.frame_type == FrameType::RegularFrame
             || (self.header.frame_type == FrameType::LFFrame
-                && self.header.lf_level == 1
+                && self.header.lf_level != 0
                 // TODO(veluca): this should probably be "there is no alpha".
                 && self.header.num_extra_channels == 0)
     }
