@@ -205,7 +205,7 @@ fn add_bits(x: i32) -> i64 {
 }
 
 #[inline(always)]
-fn ilog2_shifted<const SHIFT: u32>(x: u64) -> usize {
+const fn ilog2_shifted<const SHIFT: u32>(x: u64) -> usize {
     #[cfg(target_arch = "aarch64")]
     {
         ((x | (1 << SHIFT)).ilog2() - SHIFT) as usize
@@ -213,6 +213,38 @@ fn ilog2_shifted<const SHIFT: u32>(x: u64) -> usize {
     #[cfg(not(target_arch = "aarch64"))]
     {
         (((x >> SHIFT) | 1).ilog2()) as usize
+    }
+}
+
+#[inline(always)]
+const fn compute_weight(err: u32, w: u8) -> u32 {
+    let shift = ilog2_shifted::<5>(err as u64 + 1);
+    let div = DIVLOOKUP[((err as usize) >> shift) & 63];
+    4 + ((w as u32 * div) >> shift)
+}
+
+// Header weights are four bits. Precompute exact weights for small errors.
+static ERROR_WEIGHTS: [[u32; 256]; 16] = {
+    let mut table = [[0; 256]; 16];
+    let mut w = 0;
+    while w < table.len() {
+        let mut err = 0;
+        while err < table[w].len() {
+            table[w][err] = compute_weight(err as u32, w as u8);
+            err += 1;
+        }
+        w += 1;
+    }
+    table
+};
+
+#[inline(always)]
+fn error_weight(err: u32, w: u8) -> u64 {
+    if err < 256 {
+        // The bitstream limits w to four bits.
+        ERROR_WEIGHTS[(w & 15) as usize][err as usize] as u64
+    } else {
+        compute_weight(err, w) as u64
     }
 }
 
@@ -354,20 +386,10 @@ impl<'a> WeightedPredictorState<'a> {
         let err2 = err_n[2].wrapping_add(err_ne[2]).wrapping_add(err_nw[2]);
         let err3 = err_n[3].wrapping_add(err_ne[3]).wrapping_add(err_nw[3]);
 
-        let shift0 = ilog2_shifted::<5>(err0 as u64 + 1);
-        let shift1 = ilog2_shifted::<5>(err1 as u64 + 1);
-        let shift2 = ilog2_shifted::<5>(err2 as u64 + 1);
-        let shift3 = ilog2_shifted::<5>(err3 as u64 + 1);
-
-        let div0 = DIVLOOKUP[((err0 as usize) >> shift0) & 63];
-        let div1 = DIVLOOKUP[((err1 as usize) >> shift1) & 63];
-        let div2 = DIVLOOKUP[((err2 as usize) >> shift2) & 63];
-        let div3 = DIVLOOKUP[((err3 as usize) >> shift3) & 63];
-
-        let w0 = (4 + ((self.w[0] as u32 * div0) >> shift0)) as u64;
-        let w1 = (4 + ((self.w[1] as u32 * div1) >> shift1)) as u64;
-        let w2 = (4 + ((self.w[2] as u32 * div2) >> shift2)) as u64;
-        let w3 = (4 + ((self.w[3] as u32 * div3) >> shift3)) as u64;
+        let w0 = error_weight(err0, self.w[0]);
+        let w1 = error_weight(err1, self.w[1]);
+        let w2 = error_weight(err2, self.w[2]);
+        let w3 = error_weight(err3, self.w[3]);
 
         let mut p = te_w_i32;
         let mut p_abs = p.unsigned_abs();
@@ -497,6 +519,18 @@ mod tests {
         );
         state.update_errors((rng.next() % 256) as i32, pos);
         res
+    }
+
+    #[test]
+    fn error_weight_matches_formula() {
+        for w in 0..16 {
+            for err in (0..=512).chain([u32::MAX]) {
+                let shift = (err as u64 + 1).ilog2().saturating_sub(5);
+                let div = (1 << 24) / ((err >> shift) + 1);
+                let expected = 4 + ((w as u32 * div) >> shift);
+                assert_eq!(super::error_weight(err, w), expected as u64);
+            }
+        }
     }
 
     #[test]
