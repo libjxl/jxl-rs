@@ -576,6 +576,8 @@ declare_test_file!(
     squeeze_partial_last_group,
     "squeeze_2049x257_corner_patch.jxl"
 );
+// Partial renders where a squeeze step reads the borders of only some of the outputs of an RCT.
+declare_test_file!(squeeze_rct_partial_render, "squeeze_rct_partial_render.jxl");
 declare_test_file!(
     stp2_520x260_d25_e6,
     "stp2_520x260_d25_e6.jxl",

@@ -833,6 +833,18 @@ impl FullModularImage {
         frame_header: &FrameHeader,
         mut group_callback: impl FnMut(usize, usize, bool),
     ) {
+        // A transform writes all of its outputs, even if `request_rerender` only needed some of them,
+        // so everything that reads any of them has to wait for it. `mark_final` already takes care
+        // of this for final renders.
+        for &t in &self.pending_transforms {
+            if self.transform_steps[t].ready_for_final_render() {
+                continue;
+            }
+            for &(b, g) in self.transform_steps[t].outputs(&self.buffer_info).iter() {
+                self.rerendered_buffers.insert((b, g));
+                self.buffer_info[b].buffer_grid[g].data_status = DataStatus::Partial;
+            }
+        }
         for &(b, g) in &self.rerendered_buffers {
             let buf = &mut self.buffer_info[b].buffer_grid[g];
             if buf.can_consume(false) {
@@ -857,6 +869,16 @@ impl FullModularImage {
                 .dependencies(&self.buffer_info, frame_header)
                 .iter()
             {
+                // A missing dependency only fails under some thread schedules, so in tests check
+                // directly that we wait for every transform that writes to our inputs.
+                #[cfg(test)]
+                assert!(
+                    self.rerendered_buffers.contains(&(*buffer, *grid))
+                        || self.buffer_info[*buffer].buffer_grid[*grid]
+                            .produced_by_step
+                            .is_none_or(|p| !self.pending_transforms.contains(&p)),
+                    "transform {t} does not wait for the producer of buffer {buffer}, grid {grid}"
+                );
                 if self.rerendered_buffers.contains(&(*buffer, *grid)) {
                     let buf = &mut self.buffer_info[*buffer].buffer_grid[*grid];
                     if !order_only && buf.can_consume(false) {
