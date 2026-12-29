@@ -363,7 +363,7 @@ pub struct Frame {
     lf_frame_data: Option<[Image<f32>; 3]>,
     section0_render_up_to_date: bool,
     /// All LF groups are decoded and `finalize_lf` has run, so the LF can be rendered.
-    pub(crate) lf_finalized: bool,
+    lf_finalized: bool,
     group_status: GroupStatus,
     patches: Arc<SharedSnapshot<PatchesDictionary>>,
     splines: Arc<SharedSnapshot<Splines>>,
@@ -397,15 +397,6 @@ impl Frame {
         self.header.num_toc_entries() > 1
             && !(0..self.header.passes.num_passes as usize)
                 .any(|p| self.header.passes.pass_status(p) == Some(JxlProgressiveStatus::Pass8x))
-    }
-
-    pub(super) fn mark_lf_done(&mut self) {
-        if self.header.is_visible() && self.has_separate_8x_lf() {
-            self.group_status.progressive_status = self
-                .group_status
-                .progressive_status
-                .max(Some(JxlProgressiveStatus::Pass8x));
-        }
     }
 
     /// Returns `(codestream_bytes_needed, is_lower_bound)` for reaching `target`.
@@ -531,7 +522,12 @@ impl Frame {
             )?);
         }
         self.lf_finalized = true;
-        self.mark_lf_done();
+        if self.header.is_visible() && self.has_separate_8x_lf() {
+            self.group_status.progressive_status = self
+                .group_status
+                .progressive_status
+                .max(Some(JxlProgressiveStatus::Pass8x));
+        }
         Ok(())
     }
 
