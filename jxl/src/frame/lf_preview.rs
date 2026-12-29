@@ -10,15 +10,91 @@ use crate::api::{
 use crate::color::tf::TransferFunction;
 use crate::error::Result;
 use crate::frame::Frame;
-use crate::headers::Orientation;
+use crate::headers::{CustomTransformData, Orientation};
 use crate::headers::frame_header::FrameType;
-use crate::image::{DataTypeTag, Rect};
+use crate::image::{DataTypeTag, Image, Rect};
 use crate::render::buffer_splitter::{BufferSplitter, OutputChannelRef, SaveStageBufferInfo};
 use crate::render::low_memory_pipeline::row_buffers::RowBuffer;
 use crate::render::save::SaveStage;
 use crate::render::stages::{OutputColorInfo, Upsample8x, XybColorConvertStage};
 use crate::render::{Channels, ChannelsMut, RenderPipelineInOutStage, RenderPipelineInPlaceStage};
 use crate::util::mirror;
+
+fn upsample_lf_region(
+    src: &[Image<f32>; 3],
+    src_origin: (isize, isize),
+    src_size: (usize, usize),
+    factors: &CustomTransformData,
+) -> Result<[Image<f32>; 3]> {
+    const LF_ROW_OFFSET: usize = 8;
+
+    let output_size = (src_size.0 * 8, src_size.1 * 8);
+    let mut output = [
+        Image::new(output_size)?,
+        Image::new(output_size)?,
+        Image::new(output_size)?,
+    ];
+    let upsample_stage = Upsample8x::new(factors, 0);
+
+    for c in 0..3 {
+        let src_channel = &src[c];
+        let (src_width, src_height) = src_channel.size();
+        let mut input_rows = RowBuffer::new(DataTypeTag::F32, 2, 0, 0, src_size.0)?;
+        let mut output_rows = RowBuffer::new(DataTypeTag::F32, 0, 3, 3, output_size.0)?;
+        let x0_off = RowBuffer::x0_offset::<f32>();
+
+        for yy in -2..(src_size.1 as isize + 2) {
+            let sy = mirror(src_origin.1 + yy, src_height);
+            let src_row = src_channel.row(sy);
+            let row_y = (yy + LF_ROW_OFFSET as isize) as usize;
+            let row = input_rows.get_row_mut::<f32>(row_y);
+
+            for ix in 0..(src_size.0 + 4) {
+                let sx = mirror(src_origin.0 + ix as isize - 2, src_width);
+                row[x0_off - 2 + ix] = src_row[sx];
+            }
+
+            if yy < 2 {
+                continue;
+            }
+
+            let y = (yy - 2) as usize;
+            let input_ref = &input_rows;
+            let input_channels = Channels::from_row_buffers(
+                std::slice::from_ref(&input_ref),
+                x0_off,
+                y + LF_ROW_OFFSET,
+                src_size.1 + LF_ROW_OFFSET + 2,
+                2,
+            );
+            {
+                let mut output_channels = ChannelsMut::from_row_buffers(
+                    std::slice::from_mut(&mut output_rows),
+                    x0_off,
+                    y * 8,
+                    8,
+                );
+                upsample_stage.process_row_chunk(
+                    (0, 0),
+                    src_size.0,
+                    &input_channels,
+                    &mut output_channels,
+                    None,
+                    false,
+                );
+            }
+
+            for dy in 0..8 {
+                let output_y = y * 8 + dy;
+                let row = output_rows.get_row::<f32>(output_y);
+                output[c].row_mut(output_y)[..output_size.0]
+                    .copy_from_slice(&row[x0_off..x0_off + output_size.0]);
+            }
+        }
+    }
+
+    Ok(output)
+}
 
 impl Frame {
     #[allow(clippy::too_many_arguments)]
@@ -28,11 +104,38 @@ impl Frame {
         data_format: JxlDataFormat,
         rect: Rect,
         upsampled_rect: Rect,
+        upsample_stages: usize,
         orientation: Orientation,
         output_buffers: &mut [Option<OutputChannelRef>],
         output_color_info: &OutputColorInfo,
         output_tf: &TransferFunction,
     ) -> Result<()> {
+        let original_src = if self.header.frame_type == FrameType::RegularFrame {
+            self.decoder_state.lf_frames[0].as_ref().unwrap()
+        } else {
+            self.lf_frame_data.as_ref().unwrap()
+        };
+
+        let mut intermediate = None;
+        let mut rect = rect;
+        for _ in 1..upsample_stages {
+            let src = intermediate.as_ref().unwrap_or(original_src);
+            intermediate = Some(upsample_lf_region(
+                src,
+                (
+                    rect.origin.0 as isize - 1,
+                    rect.origin.1 as isize - 1,
+                ),
+                (rect.size.0 + 2, rect.size.1 + 2),
+                &self.decoder_state.file_header.transform_data,
+            )?);
+            rect = Rect {
+                origin: (8, 8),
+                size: (rect.size.0 * 8, rect.size.1 * 8),
+            };
+        }
+        let src = intermediate.as_ref().unwrap_or(original_src);
+
         let save_stage = SaveStage::new(
             &[0, 1, 2],
             orientation,
@@ -71,13 +174,6 @@ impl Frame {
             RowBuffer::new(DataTypeTag::F32, 0, 3, 3, ulen)?,
         ];
 
-        // At this point, we already verified that lf_frame or lf_frame_data are present.
-        let src = if self.header.frame_type == FrameType::RegularFrame {
-            self.decoder_state.lf_frames[0].as_ref().unwrap()
-        } else {
-            self.lf_frame_data.as_ref().unwrap()
-        };
-
         const LF_ROW_OFFSET: usize = 8;
 
         let x0 = rect.origin.0;
@@ -109,6 +205,7 @@ impl Frame {
             }
 
             let y = yy as usize - 2;
+            let output_y = upsampled_rect.origin.1 + (y - rect.origin.1) * 8;
 
             // Upsample.
             for c in 0..3 {
@@ -124,7 +221,7 @@ impl Frame {
                 let mut output_channels = ChannelsMut::from_row_buffers(
                     std::slice::from_mut(&mut upsampled_rows[c]),
                     x0_off,
-                    y * 8,
+                    output_y,
                     8,
                 );
 
@@ -139,7 +236,8 @@ impl Frame {
             }
 
             // un-XYB and save.
-            for uy in y * 8..y * 8 + 8 {
+            for dy in 0..8 {
+                let uy = output_y + dy;
                 // XYB
                 let [x, y, b] = &mut upsampled_rows;
                 let off = RowBuffer::x0_offset::<f32>();
@@ -184,7 +282,7 @@ impl Frame {
             return Ok(false);
         }
         if !((self.header.has_lf_frame() && self.header.frame_type == FrameType::RegularFrame)
-            || (self.header.frame_type == FrameType::LFFrame && self.header.lf_level == 1))
+            || (self.header.frame_type == FrameType::LFFrame && self.header.lf_level != 0))
         {
             return Ok(false);
         }
@@ -248,11 +346,18 @@ impl Frame {
         let info = [Some(info)];
         let mut bufs = [Some(JxlOutputBuffer::reborrow(&mut output_buffers[0]))];
         let bufs = BufferSplitter::new(&mut bufs);
+        let upsample_stages = if self.header.frame_type == FrameType::LFFrame {
+            self.header.lf_level as usize
+        } else {
+            1
+        };
+        let upsample_factor = 1usize << (3 * upsample_stages);
+
         parallel_runner.run_ordered(regions.len(), None, &|i| {
             let r = &regions[i];
             let upsampled_rect = Rect {
-                size: (r.size.0 * 8, r.size.1 * 8),
-                origin: (r.origin.0 * 8, r.origin.1 * 8),
+                size: (r.size.0 * upsample_factor, r.size.1 * upsample_factor),
+                origin: (r.origin.0 * upsample_factor, r.origin.1 * upsample_factor),
             };
             let upsampled_rect = upsampled_rect.clip((xsize, ysize));
             let mut bufs = bufs.get_local_buffers(
@@ -268,6 +373,7 @@ impl Frame {
                 data_format,
                 *r,
                 upsampled_rect,
+                upsample_stages,
                 orientation,
                 &mut bufs,
                 &output_color_info,
