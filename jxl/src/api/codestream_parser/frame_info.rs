@@ -606,6 +606,7 @@ impl FrameInfo {
             )?;
         }
 
+        let processed_lf = !self.lf_sections.is_empty();
         for lf_section in self.lf_sections.drain(..) {
             let Section::Lf { group } = lf_section.section else {
                 unreachable!()
@@ -618,9 +619,13 @@ impl FrameInfo {
             return Ok(data_for_next_section);
         }
 
+        // The LF preview needs only the LF groups, so don't wait for HfGlobal.
+        if processed_lf {
+            frame.finalize_lf(parallel_runner)?;
+        }
+
         if let Some(hf_global) = self.hf_global_section.take() {
             frame.decode_hf_global(&mut frame.decoder_state.bit_reader(&hf_global.data))?;
-            frame.finalize_lf(parallel_runner)?;
             self.section_state.hf_global_done = true;
         }
 
@@ -731,7 +736,7 @@ impl FrameInfo {
             }
         }
 
-        if frame.can_do_early_rendering() || self.section_state.hf_global_done {
+        if frame.can_do_early_rendering() || self.section_state.remaining_lf == 0 {
             self.pixels_dirty |= frame.decode_and_render_hf_groups(
                 &mut Some(output_buffers),
                 pixel_format,

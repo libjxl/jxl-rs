@@ -304,6 +304,7 @@ impl Frame {
             reference_frame_data,
             lf_frame_data,
             section0_render_up_to_date: false,
+            lf_finalized: false,
             patches: Arc::new(SharedSnapshot::new(PatchesDictionary::new(
                 num_extra_channels,
             ))),
@@ -573,11 +574,6 @@ impl Frame {
         self.dirty_lf_groups.insert(group);
         let lf_global = self.lf_global.as_mut().unwrap();
         lf_global.modular_global.mark_final(1, group);
-        self.group_status.remaining_lf_groups =
-            self.group_status.remaining_lf_groups.saturating_sub(1);
-        if self.group_status.remaining_lf_groups == 0 && self.header.encoding == Encoding::Modular {
-            self.mark_lf_done();
-        }
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -667,25 +663,6 @@ impl Frame {
                 hf_coefficients,
                 use_i16,
             });
-        }
-
-        // Set EPF sigma values to the correct values if we are doing EPF.
-        let upsampling_shift = self.header.upsampling.ilog2();
-        let feature_rendering_shift = self.header.feature_rendering_shift(
-            upsampling_shift,
-            self.decoder_state.output_downsampling_shift,
-            self.decoder_state.extra_channel_info(),
-        );
-        let can_render_features = feature_rendering_shift == upsampling_shift;
-        if self.header.restoration_filter.epf_iters > 0 && can_render_features {
-            self.epf_sigma.set(SigmaSource::new(
-                &self.header,
-                self.lf_global.as_ref().unwrap(),
-                &self.hf_meta,
-            )?);
-        }
-        if self.header.encoding == Encoding::VarDCT {
-            self.mark_lf_done();
         }
         Ok(())
     }
