@@ -205,15 +205,54 @@ fn add_bits(x: i32) -> i64 {
 }
 
 #[inline(always)]
-fn ilog2_shifted<const SHIFT: u32>(x: u64) -> usize {
+const fn ilog2_shifted_u32<const SHIFT: u32>(x: u32) -> u32 {
     #[cfg(target_arch = "aarch64")]
     {
-        ((x | (1 << SHIFT)).ilog2() - SHIFT) as usize
+        (x | (1 << SHIFT)).ilog2() - SHIFT
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
-        (((x >> SHIFT) | 1).ilog2()) as usize
+        ((x >> SHIFT) | 1).ilog2()
     }
+}
+
+// Pre-multiplied DIVLOOKUP: W_DIVLOOKUP[w][i] = w * DIVLOOKUP[i] (4 KiB).
+static W_DIVLOOKUP: [[u32; 64]; 16] = {
+    let mut table = [[0u32; 64]; 16];
+    let mut w = 0;
+    while w < 16 {
+        let mut i = 0;
+        while i < 64 {
+            table[w][i] = (w as u32) * DIVLOOKUP[i];
+            i += 1;
+        }
+        w += 1;
+    }
+    table
+};
+
+// Direct error weights for err < 256 for w in {11, 12, 13} (the only w values
+// emitted by libjxl across all 5 wp_mode presets): 3 KiB total.
+static ERROR_WEIGHTS_11_12_13: [[u32; 256]; 3] = {
+    let mut table = [[0u32; 256]; 3];
+    let mut wi = 0;
+    while wi < 3 {
+        let w = (11 + wi) as u32;
+        let mut err = 0usize;
+        while err < 256 {
+            let shift = ilog2_shifted_u32::<5>(err as u32);
+            table[wi][err] = 4 + ((w * DIVLOOKUP[(err >> shift) & 63]) >> shift);
+            err += 1;
+        }
+        wi += 1;
+    }
+    table
+};
+
+#[inline(always)]
+fn error_weight_wdiv(err: u32, w_div: &[u32; 64]) -> u32 {
+    let shift = ilog2_shifted_u32::<5>(err);
+    4 + (w_div[((err >> shift) & 63) as usize] >> shift)
 }
 
 #[repr(C, align(32))]
@@ -229,7 +268,10 @@ pub struct WeightedPredictorState<'a> {
     prediction: [i64; NUM_PREDICTORS],
     pred: i64,
     buffers: &'a mut [[WpRowEntry; 2]],
-    w: [u8; 4],
+    w_div: [&'static [u32; 64]; 4],
+    w_err: [&'static [u32; 256]; 4],
+    err_lut_limit: u32,
+    mode: u8,
     p1c: u8,
     p2c: u8,
     p3c: [u8; 5],
@@ -249,27 +291,63 @@ impl<'a> WeightedPredictorState<'a> {
         let row_len = xsize.checked_add(1).unwrap();
         scratch.buffers.clear();
         scratch.buffers.resize(row_len, [WpRowEntry::default(); 2]);
+        let ws = [
+            wp_header.w0 & 15,
+            wp_header.w1 & 15,
+            wp_header.w2 & 15,
+            wp_header.w3 & 15,
+        ];
+        // libjxl's encoder uses 5 WP parameter presets (PredictorMode 0..=4 in
+        // context_predict.h): effort <= 7 uses mode 0 (the spec default), effort 8
+        // selects between modes 0 and 1, and effort >= 9 searches all 5. Every
+        // preset only uses weights w0..w3 in 11..=13, so a small direct LUT for
+        // those three weights covers all libjxl-encoded files.
+        let all_common_w = ws.iter().all(|&w| (11..=13).contains(&w));
+        let w_err = if all_common_w {
+            [
+                &ERROR_WEIGHTS_11_12_13[(ws[0] - 11) as usize],
+                &ERROR_WEIGHTS_11_12_13[(ws[1] - 11) as usize],
+                &ERROR_WEIGHTS_11_12_13[(ws[2] - 11) as usize],
+                &ERROR_WEIGHTS_11_12_13[(ws[3] - 11) as usize],
+            ]
+        } else {
+            [&ERROR_WEIGHTS_11_12_13[0]; 4]
+        };
+        let p1c = wp_header.p1c as u8;
+        let p2c = wp_header.p2c as u8;
+        let p3c = [
+            wp_header.p3ca as u8,
+            wp_header.p3cb as u8,
+            wp_header.p3cc as u8,
+            wp_header.p3cd as u8,
+            wp_header.p3ce as u8,
+        ];
+        // Specialize libjxl's WP preset 0 (spec default, used at all efforts) and
+        // preset 1 (added at effort 8 / kKitten) so sub-predictor computation can
+        // fold the constant multipliers and skip unused neighbors (nw, nn).
+        let mode = if p1c == 16 && p2c == 10 && p3c == [7, 7, 7, 0, 0] {
+            0
+        } else if p1c == 8 && p2c == 8 && p3c == [4, 0, 3, 23, 2] {
+            1
+        } else {
+            255
+        };
         WeightedPredictorState {
             prediction: [0; NUM_PREDICTORS],
             pred: 0,
             buffers: &mut scratch.buffers[..row_len],
-            // These casts are lossless because w fits in 4 bits and p fits in 5 by
-            // bitstream constraints.
-            w: [
-                wp_header.w0 as u8,
-                wp_header.w1 as u8,
-                wp_header.w2 as u8,
-                wp_header.w3 as u8,
+            w_div: [
+                &W_DIVLOOKUP[ws[0] as usize],
+                &W_DIVLOOKUP[ws[1] as usize],
+                &W_DIVLOOKUP[ws[2] as usize],
+                &W_DIVLOOKUP[ws[3] as usize],
             ],
-            p1c: wp_header.p1c as u8,
-            p2c: wp_header.p2c as u8,
-            p3c: [
-                wp_header.p3ca as u8,
-                wp_header.p3cb as u8,
-                wp_header.p3cc as u8,
-                wp_header.p3cd as u8,
-                wp_header.p3ce as u8,
-            ],
+            w_err,
+            err_lut_limit: if all_common_w { 256 } else { 0 },
+            mode,
+            p1c,
+            p2c,
+            p3c,
         }
     }
 
@@ -354,20 +432,21 @@ impl<'a> WeightedPredictorState<'a> {
         let err2 = err_n[2].wrapping_add(err_ne[2]).wrapping_add(err_nw[2]);
         let err3 = err_n[3].wrapping_add(err_ne[3]).wrapping_add(err_nw[3]);
 
-        let shift0 = ilog2_shifted::<5>(err0 as u64 + 1);
-        let shift1 = ilog2_shifted::<5>(err1 as u64 + 1);
-        let shift2 = ilog2_shifted::<5>(err2 as u64 + 1);
-        let shift3 = ilog2_shifted::<5>(err3 as u64 + 1);
-
-        let div0 = DIVLOOKUP[((err0 as usize) >> shift0) & 63];
-        let div1 = DIVLOOKUP[((err1 as usize) >> shift1) & 63];
-        let div2 = DIVLOOKUP[((err2 as usize) >> shift2) & 63];
-        let div3 = DIVLOOKUP[((err3 as usize) >> shift3) & 63];
-
-        let w0 = (4 + ((self.w[0] as u32 * div0) >> shift0)) as u64;
-        let w1 = (4 + ((self.w[1] as u32 * div1) >> shift1)) as u64;
-        let w2 = (4 + ((self.w[2] as u32 * div2) >> shift2)) as u64;
-        let w3 = (4 + ((self.w[3] as u32 * div3) >> shift3)) as u64;
+        let (w0, w1, w2, w3) = if (err0 | err1 | err2 | err3) < self.err_lut_limit {
+            (
+                self.w_err[0][err0 as usize],
+                self.w_err[1][err1 as usize],
+                self.w_err[2][err2 as usize],
+                self.w_err[3][err3 as usize],
+            )
+        } else {
+            (
+                error_weight_wdiv(err0, self.w_div[0]),
+                error_weight_wdiv(err1, self.w_div[1]),
+                error_weight_wdiv(err2, self.w_div[2]),
+                error_weight_wdiv(err3, self.w_div[3]),
+            )
+        };
 
         let mut p = te_w_i32;
         let mut p_abs = p.unsigned_abs();
@@ -388,21 +467,38 @@ impl<'a> WeightedPredictorState<'a> {
         let n = add_bits(data.top);
         let w = add_bits(data.left);
         let ne = add_bits(data.topright);
-        let nw = add_bits(data.topleft);
-        let nn = add_bits(data.toptop);
 
         let p0 = w + ne - n;
-        let p1 = n - (((sum_wn + te_ne) * self.p1c as i64) >> 5);
-        let p2 = w - (((sum_wn + te_nw) * self.p2c as i64) >> 5);
-        let p3 = n
-            - ((te_nw * (self.p3c[0] as i64)
-                + (te_n * (self.p3c[1] as i64))
-                + (te_ne * (self.p3c[2] as i64))
-                + ((nn - n) * (self.p3c[3] as i64))
-                + ((nw - w) * (self.p3c[4] as i64)))
-                >> 5);
+        let (p1, p2, p3) = if self.mode == 0 {
+            (
+                n - ((sum_wn + te_ne) >> 1),
+                w - (((sum_wn + te_nw) * 10) >> 5),
+                n - (((te_nw + te_n + te_ne) * 7) >> 5),
+            )
+        } else if self.mode == 1 {
+            let nw = add_bits(data.topleft);
+            let nn = add_bits(data.toptop);
+            (
+                n - ((sum_wn + te_ne) >> 2),
+                w - ((sum_wn + te_nw) >> 2),
+                n - (((te_nw << 2) + te_ne * 3 + (nn - n) * 23 + ((nw - w) << 1)) >> 5),
+            )
+        } else {
+            let nw = add_bits(data.topleft);
+            let nn = add_bits(data.toptop);
+            (
+                n - (((sum_wn + te_ne) * self.p1c as i64) >> 5),
+                w - (((sum_wn + te_nw) * self.p2c as i64) >> 5),
+                n - ((te_nw * (self.p3c[0] as i64)
+                    + (te_n * (self.p3c[1] as i64))
+                    + (te_ne * (self.p3c[2] as i64))
+                    + ((nn - n) * (self.p3c[3] as i64))
+                    + ((nw - w) * (self.p3c[4] as i64)))
+                    >> 5),
+            )
+        };
 
-        let log_weight_m4 = ilog2_shifted::<4>(w0 + w1 + w2 + w3);
+        let log_weight_m4 = ilog2_shifted_u32::<4>(w0 + w1 + w2 + w3);
 
         let w0s = (w0 >> log_weight_m4) as i64;
         let w1s = (w1 >> log_weight_m4) as i64;
@@ -529,5 +625,35 @@ mod tests {
         assert_eq!(step(&mut rng, &mut state, xsize, ysize), (110i64, -60i32));
         assert_eq!(step(&mut rng, &mut state, xsize, ysize), (165i64, 0i32));
         assert_eq!(step(&mut rng, &mut state, xsize, ysize), (153i64, -60i32));
+    }
+
+    #[test]
+    fn error_weight_matches_formula() {
+        let mut errs: Vec<u32> = (0..=512).collect();
+        for k in 5..32 {
+            let p = 1u32 << k;
+            errs.extend([p - 1, p, p + 1]);
+        }
+        errs.extend([u32::MAX - 1, u32::MAX]);
+
+        for w in 0..16u32 {
+            for &err in &errs {
+                let shift = (err as u64 + 1).ilog2().saturating_sub(5);
+                let div = (1u32 << 24) / ((err >> shift) + 1);
+                let expected = 4 + ((w * div) >> shift);
+                assert_eq!(
+                    super::error_weight_wdiv(err, &super::W_DIVLOOKUP[w as usize]),
+                    expected,
+                    "w_div mismatch for w={w}, err={err}"
+                );
+                if (11..=13).contains(&w) && err < 256 {
+                    assert_eq!(
+                        super::ERROR_WEIGHTS_11_12_13[(w - 11) as usize][err as usize],
+                        expected,
+                        "err_lut mismatch for w={w}, err={err}"
+                    );
+                }
+            }
+        }
     }
 }
