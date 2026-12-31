@@ -122,10 +122,7 @@ impl Frame {
             let src = intermediate.as_ref().unwrap_or(original_src);
             intermediate = Some(upsample_lf_region(
                 src,
-                (
-                    rect.origin.0 as isize - 1,
-                    rect.origin.1 as isize - 1,
-                ),
+                (rect.origin.0 as isize - 1, rect.origin.1 as isize - 1),
                 (rect.size.0 + 2, rect.size.1 + 2),
                 &self.decoder_state.file_header.transform_data,
             )?);
