@@ -294,9 +294,27 @@ impl<'a, R: Reader> ModularChannelDecoder for WpOnly<'a, R> {
         br: &mut BitReader,
         histograms: &Histograms,
     ) -> i32 {
+        let (wp_pred, property) = self.wp_state.predict_and_property(pos, &prediction_data);
+        let ctx = self.lut[(property as i64 - LUT_MIN_SPLITVAL as i64)
+            .clamp(0, LUT_TABLE_SIZE as i64 - 1) as usize];
+        let dec = self.reader.read(reader, histograms, br, ctx as usize);
+        let val = dec.wrapping_add(wp_pred as i32);
+        self.wp_state.update_errors(val, pos);
+        val
+    }
+
+    #[inline(always)]
+    fn decode_one_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
         let (wp_pred, property) = self
             .wp_state
-            .predict_and_property_default(pos, &prediction_data);
+            .predict_and_property_default_interior(pos, &prediction_data);
         let ctx = self.lut[(property as i64 - LUT_MIN_SPLITVAL as i64)
             .clamp(0, LUT_TABLE_SIZE as i64 - 1) as usize];
         let dec = self.reader.read(reader, histograms, br, ctx as usize);
