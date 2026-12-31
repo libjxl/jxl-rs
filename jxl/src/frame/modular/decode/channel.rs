@@ -108,6 +108,18 @@ pub(super) trait ModularChannelDecoder {
         br: &mut BitReader,
         histograms: &Histograms,
     ) -> i32;
+
+    #[inline(always)]
+    fn decode_one_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        self.decode_one(prediction_data, pos, reader, br, histograms)
+    }
 }
 
 impl<T: ModularChannelDecoder> ModularRowDecoder for T {
@@ -176,7 +188,8 @@ impl<T: ModularChannelDecoder> ModularRowDecoder for T {
                 {
                     let x = x0 + i;
                     prediction_data = prediction_data.update_for_interior_row(last, trr, tt);
-                    let val = self.decode_one(prediction_data, (x, y), reader, br, histograms);
+                    let val =
+                        self.decode_one_interior(prediction_data, (x, y), reader, br, histograms);
                     *r = val;
                     last = val;
                 }
@@ -184,7 +197,8 @@ impl<T: ModularChannelDecoder> ModularRowDecoder for T {
                 for (i, (r, &trr)) in row_mid.iter_mut().zip(row_top_trr).enumerate() {
                     let x = x0 + i;
                     prediction_data = prediction_data.update_for_interior_row(last, trr, 0);
-                    let val = self.decode_one(prediction_data, (x, y), reader, br, histograms);
+                    let val =
+                        self.decode_one_interior(prediction_data, (x, y), reader, br, histograms);
                     *r = val;
                     last = val;
                 }

@@ -263,6 +263,30 @@ struct WpRowEntry {
     error: i32,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WpTrueErrors {
+    w: i32,
+    nw: i32,
+    n: i32,
+    ne: i32,
+}
+
+impl WpTrueErrors {
+    #[inline(always)]
+    fn max_abs(self) -> i32 {
+        let mut p = self.w;
+        let mut p_abs = p.unsigned_abs();
+        for t in [self.n, self.nw, self.ne] {
+            let a = t.unsigned_abs();
+            if a > p_abs {
+                p = t;
+                p_abs = a;
+            }
+        }
+        p
+    }
+}
+
 #[derive(Debug)]
 pub struct WeightedPredictorState<'a> {
     prediction: [i64; NUM_PREDICTORS],
@@ -396,91 +420,20 @@ impl<'a> WeightedPredictorState<'a> {
         }
     }
 
-    // Note: optimizations in this function are a bit finnicky.
     #[inline(always)]
-    fn predict_and_property_impl<const DEFAULT_ONLY: bool>(
-        &mut self,
-        pos: (usize, usize),
+    fn compute_subpreds<const DEFAULT_ONLY: bool>(
+        &self,
         data: &PredictionData,
-    ) -> (i64, i32) {
-        let x = pos.0 & (isize::MAX as usize);
-        assert!(x + 1 < self.buffers.len());
-        let xsize = self.buffers.len() - 1;
-
-        let cur_row = (pos.1 & 1) ^ 1;
-        let prev_row = pos.1 & 1;
-
-        let (err_nw, err_n, err_ne, te_w_i32, te_nw_i32, te_n_i32, te_ne_i32) =
-            if x >= 1 && x + 1 < xsize {
-                let win = &self.buffers[x - 1..x + 3];
-                (
-                    win[0][prev_row].pred_errors,
-                    win[1][prev_row].pred_errors,
-                    win[2][prev_row].pred_errors,
-                    win[1][cur_row].error,
-                    win[1][prev_row].error,
-                    win[2][prev_row].error,
-                    win[3][prev_row].error,
-                )
-            } else {
-                let pos_ne = (x + 1).min(xsize - 1);
-                let pos_nw = x.saturating_sub(1);
-                (
-                    self.buffers[pos_nw][prev_row].pred_errors,
-                    self.buffers[x][prev_row].pred_errors,
-                    self.buffers[pos_ne][prev_row].pred_errors,
-                    // Note: this might access what's morally equivalent to position -1,
-                    // but that value is guaranteed to be 0.
-                    self.buffers[x][cur_row].error,
-                    self.buffers[pos_nw + 1][prev_row].error,
-                    self.buffers[x + 1][prev_row].error,
-                    self.buffers[pos_ne + 1][prev_row].error,
-                )
-            };
-
-        let err0 = err_n[0].wrapping_add(err_ne[0]).wrapping_add(err_nw[0]);
-        let err1 = err_n[1].wrapping_add(err_ne[1]).wrapping_add(err_nw[1]);
-        let err2 = err_n[2].wrapping_add(err_ne[2]).wrapping_add(err_nw[2]);
-        let err3 = err_n[3].wrapping_add(err_ne[3]).wrapping_add(err_nw[3]);
-
-        let (w0, w1, w2, w3) = if (err0 | err1 | err2 | err3) < self.err_lut_limit {
-            (
-                self.w_err[0][err0 as usize],
-                self.w_err[1][err1 as usize],
-                self.w_err[2][err2 as usize],
-                self.w_err[3][err3 as usize],
-            )
-        } else {
-            (
-                error_weight_wdiv(err0, self.w_div[0]),
-                error_weight_wdiv(err1, self.w_div[1]),
-                error_weight_wdiv(err2, self.w_div[2]),
-                error_weight_wdiv(err3, self.w_div[3]),
-            )
-        };
-
-        let mut p = te_w_i32;
-        let mut p_abs = p.unsigned_abs();
-        for te in [te_n_i32, te_nw_i32, te_ne_i32] {
-            let a = te.unsigned_abs();
-            if a > p_abs {
-                p = te;
-                p_abs = a;
-            }
-        }
-
-        let te_w = te_w_i32 as i64;
-        let te_n = te_n_i32 as i64;
-        let te_nw = te_nw_i32 as i64;
+        n: i64,
+        w: i64,
+        te: WpTrueErrors,
+    ) -> (i64, i64, i64) {
+        let te_w = te.w as i64;
+        let te_n = te.n as i64;
+        let te_nw = te.nw as i64;
+        let te_ne = te.ne as i64;
         let sum_wn = te_n + te_w;
-        let te_ne = te_ne_i32 as i64;
-
-        let n = add_bits(data.top);
-        let w = add_bits(data.left);
-        let ne = add_bits(data.topright);
-
-        let p0 = w + ne - n;
-        let (p1, p2, p3) = if DEFAULT_ONLY || self.mode == 0 {
+        if DEFAULT_ONLY || self.mode == 0 {
             (
                 n - ((sum_wn + te_ne) >> 1),
                 w - (((sum_wn + te_nw) * 10) >> 5),
@@ -507,7 +460,45 @@ impl<'a> WeightedPredictorState<'a> {
                     + ((nw - w) * (self.p3c[4] as i64)))
                     >> 5),
             )
+        }
+    }
+
+    #[inline(always)]
+    fn finish_pred<const DEFAULT_ONLY: bool>(
+        &mut self,
+        data: &PredictionData,
+        err_nw: [u32; NUM_PREDICTORS],
+        err_n: [u32; NUM_PREDICTORS],
+        err_ne: [u32; NUM_PREDICTORS],
+        te: WpTrueErrors,
+    ) -> i64 {
+        let err0 = err_n[0].wrapping_add(err_ne[0]).wrapping_add(err_nw[0]);
+        let err1 = err_n[1].wrapping_add(err_ne[1]).wrapping_add(err_nw[1]);
+        let err2 = err_n[2].wrapping_add(err_ne[2]).wrapping_add(err_nw[2]);
+        let err3 = err_n[3].wrapping_add(err_ne[3]).wrapping_add(err_nw[3]);
+
+        let (w0, w1, w2, w3) = if (err0 | err1 | err2 | err3) < self.err_lut_limit {
+            (
+                self.w_err[0][err0 as usize],
+                self.w_err[1][err1 as usize],
+                self.w_err[2][err2 as usize],
+                self.w_err[3][err3 as usize],
+            )
+        } else {
+            (
+                error_weight_wdiv(err0, self.w_div[0]),
+                error_weight_wdiv(err1, self.w_div[1]),
+                error_weight_wdiv(err2, self.w_div[2]),
+                error_weight_wdiv(err3, self.w_div[3]),
+            )
         };
+
+        let n = add_bits(data.top);
+        let w = add_bits(data.left);
+        let ne = add_bits(data.topright);
+
+        let p0 = w + ne - n;
+        let (p1, p2, p3) = self.compute_subpreds::<DEFAULT_ONLY>(data, n, w, te);
 
         let log_weight_m4 = ilog2_shifted_u32::<4>(w0 + w1 + w2 + w3);
 
@@ -523,32 +514,70 @@ impl<'a> WeightedPredictorState<'a> {
         let div_sum = WEIGHT_SUM_DIVLOOKUP[(weight_sum as usize) & 31] as i64;
         let mut pred = (sum * div_sum) >> 24;
 
-        if ((te_n ^ te_w) | (te_n ^ te_nw)) <= 0 {
+        if ((te.n ^ te.w) | (te.n ^ te.nw)) <= 0 {
             let mx = w.max(ne.max(n));
             let mn = w.min(ne.min(n));
             pred = mn.max(mx.min(pred));
         }
         self.prediction = [p0, p1, p2, p3];
         self.pred = pred;
-        ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, p)
+        (pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS
     }
 
+    // Note: optimizations in this function are a bit finnicky.
     #[inline(always)]
-    pub fn predict_and_property_default(
+    pub fn predict_and_property_default_interior(
         &mut self,
         pos: (usize, usize),
         data: &PredictionData,
     ) -> (i64, i32) {
-        self.predict_and_property_impl::<true>(pos, data)
+        let x = pos.0 & (isize::MAX as usize);
+        let cur_row = (pos.1 & 1) ^ 1;
+        let prev_row = pos.1 & 1;
+
+        let win = &self.buffers[x - 1..x + 3];
+        let err_nw = win[0][prev_row].pred_errors;
+        let err_n = win[1][prev_row].pred_errors;
+        let err_ne = win[2][prev_row].pred_errors;
+        let te = WpTrueErrors {
+            w: win[1][cur_row].error,
+            nw: win[1][prev_row].error,
+            n: win[2][prev_row].error,
+            ne: win[3][prev_row].error,
+        };
+        let p = te.max_abs();
+        let pred = self.finish_pred::<true>(data, err_nw, err_n, err_ne, te);
+        (pred, p)
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn predict_and_property(
         &mut self,
         pos: (usize, usize),
         data: &PredictionData,
     ) -> (i64, i32) {
-        self.predict_and_property_impl::<false>(pos, data)
+        let x = pos.0 & (isize::MAX as usize);
+        assert!(x + 1 < self.buffers.len());
+        let xsize = self.buffers.len() - 1;
+        let cur_row = (pos.1 & 1) ^ 1;
+        let prev_row = pos.1 & 1;
+        let pos_ne = (x + 1).min(xsize - 1);
+        let pos_nw = x.saturating_sub(1);
+        let te = WpTrueErrors {
+            w: self.buffers[x][cur_row].error,
+            nw: self.buffers[pos_nw + 1][prev_row].error,
+            n: self.buffers[x + 1][prev_row].error,
+            ne: self.buffers[pos_ne + 1][prev_row].error,
+        };
+        let p = te.max_abs();
+        let pred = self.finish_pred::<false>(
+            data,
+            self.buffers[pos_nw][prev_row].pred_errors,
+            self.buffers[x][prev_row].pred_errors,
+            self.buffers[pos_ne][prev_row].pred_errors,
+            te,
+        );
+        (pred, p)
     }
 
     #[inline(always)]
