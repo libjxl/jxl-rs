@@ -10,8 +10,8 @@ use crate::api::{
 use crate::color::tf::TransferFunction;
 use crate::error::Result;
 use crate::frame::Frame;
-use crate::headers::{CustomTransformData, Orientation};
 use crate::headers::frame_header::FrameType;
+use crate::headers::{CustomTransformData, Orientation};
 use crate::image::{DataTypeTag, Image, Rect};
 use crate::render::buffer_splitter::{BufferSplitter, OutputChannelRef, SaveStageBufferInfo};
 use crate::render::low_memory_pipeline::row_buffers::RowBuffer;
