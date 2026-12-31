@@ -188,17 +188,15 @@ const NUM_TREE_CONTEXTS: usize = 6;
 // Also, the first two properties (the static properties) should be already set by the caller.
 // All other properties should be 0 on the first call in a row.
 
-/// Computes properties for tree traversal. Shared between flat and non-flat prediction.
-/// Returns the weighted predictor prediction value.
 #[inline(always)]
-pub(super) fn compute_properties(
+pub(super) fn compute_properties_only(
     prediction_data: PredictionData,
-    wp_state: Option<&mut WeightedPredictorState>,
+    wp_prop: i32,
     x: usize,
     y: usize,
     references: &References,
     property_buffer: &mut [i32],
-) -> i64 {
+) {
     assert!(property_buffer.len() >= NUM_NONREF_PROPERTIES);
 
     let PredictionData {
@@ -233,9 +231,6 @@ pub(super) fn compute_properties(
     property_buffer[14] = left.wrapping_sub(leftleft);
 
     // Weighted predictor property.
-    let (wp_pred, wp_prop) = wp_state
-        .map(|wp_state| wp_state.predict_and_property((x, y), &prediction_data))
-        .unwrap_or((0, 0));
     property_buffer[15] = wp_prop;
 
     // Reference properties.
@@ -261,7 +256,23 @@ pub(super) fn compute_properties(
             }
         }
     }
+}
 
+/// Computes properties for tree traversal. Shared between flat and non-flat prediction.
+/// Returns the weighted predictor prediction value.
+#[inline(always)]
+pub(super) fn compute_properties(
+    prediction_data: PredictionData,
+    wp_state: Option<&mut WeightedPredictorState>,
+    x: usize,
+    y: usize,
+    references: &References,
+    property_buffer: &mut [i32],
+) -> i64 {
+    let (wp_pred, wp_prop) = wp_state
+        .map(|wp_state| wp_state.predict_and_property((x, y), &prediction_data))
+        .unwrap_or((0, 0));
+    compute_properties_only(prediction_data, wp_prop, x, y, references, property_buffer);
     wp_pred
 }
 

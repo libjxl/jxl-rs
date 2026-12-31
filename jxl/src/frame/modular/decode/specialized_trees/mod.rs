@@ -18,9 +18,10 @@ use crate::frame::modular::decode::specialized_trees::bitset_tree::{
 };
 use crate::frame::modular::flat_tree::{FlatTreeNode, find_flat_leaf};
 use crate::frame::modular::predict::{
-    PredictionData, WeightedPredictorScratch, WeightedPredictorState, clamped_gradient,
+    PredictionData, WeightedPredictorScratch, WeightedPredictorState, WpTrueErrors,
+    clamped_gradient,
 };
-use crate::frame::modular::tree::{TreeNode, compute_properties};
+use crate::frame::modular::tree::{TreeNode, compute_properties, compute_properties_only};
 use crate::frame::modular::{ModularChannel, ModularStorage, Predictor, Tree};
 use crate::headers::modular::GroupHeader;
 use crate::image::ImageRectMut;
@@ -28,6 +29,8 @@ use crate::image::ImageRectMut;
 mod bitset_tree;
 
 trait MaybeWeightedPredictor: Sized {
+    const HAS_WP: bool = false;
+
     fn compute_properties(
         &mut self,
         prediction_data: PredictionData,
@@ -35,7 +38,24 @@ trait MaybeWeightedPredictor: Sized {
         references: &References,
         prop_buffer: &mut [i32; 256],
     ) -> i64;
-    fn update_errors(&mut self, _val: i32, _pos: (usize, usize)) {}
+    fn compute_properties_interior(
+        &mut self,
+        _: PredictionData,
+        _: (usize, usize),
+        _: &References,
+        _: &mut [i32; 256],
+    ) -> WpTrueErrors {
+        unreachable!()
+    }
+    fn predict_with_errors_interior(
+        &mut self,
+        _: (usize, usize),
+        _: &PredictionData,
+        _: WpTrueErrors,
+    ) -> i64 {
+        unreachable!()
+    }
+    fn update_errors(&mut self, val: i32, pos: (usize, usize));
 }
 
 impl MaybeWeightedPredictor for () {
@@ -49,9 +69,13 @@ impl MaybeWeightedPredictor for () {
     ) -> i64 {
         compute_properties(prediction_data, None, pos.0, pos.1, references, prop_buffer)
     }
+    #[inline(always)]
+    fn update_errors(&mut self, _: i32, _: (usize, usize)) {}
 }
 
 impl MaybeWeightedPredictor for WeightedPredictorState<'_> {
+    const HAS_WP: bool = true;
+
     #[inline(always)]
     fn compute_properties(
         &mut self,
@@ -68,6 +92,34 @@ impl MaybeWeightedPredictor for WeightedPredictorState<'_> {
             references,
             prop_buffer,
         )
+    }
+    #[inline(always)]
+    fn compute_properties_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        references: &References,
+        prop_buffer: &mut [i32; 256],
+    ) -> WpTrueErrors {
+        let (wp_prop, te) = self.property_and_errors_interior(pos);
+        compute_properties_only(
+            prediction_data,
+            wp_prop,
+            pos.0,
+            pos.1,
+            references,
+            prop_buffer,
+        );
+        te
+    }
+    #[inline(always)]
+    fn predict_with_errors_interior(
+        &mut self,
+        pos: (usize, usize),
+        prediction_data: &PredictionData,
+        te: WpTrueErrors,
+    ) -> i64 {
+        WeightedPredictorState::predict_with_errors_interior(self, pos, prediction_data, te)
     }
     #[inline(always)]
     fn update_errors(&mut self, val: i32, pos: (usize, usize)) {
@@ -198,6 +250,37 @@ impl<WP: MaybeWeightedPredictor> ModularChannelDecoder for FlatTree<'_, WP> {
         let dec = self
             .reader
             .read(reader, histograms, br, prediction_result.context as usize);
+        let val = make_pixel(dec, prediction_result.multiplier, prediction_result.guess);
+        self.wp_state.update_errors(val, pos);
+        val
+    }
+
+    #[inline(always)]
+    fn decode_one_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        if !WP::HAS_WP {
+            return self.decode_one(prediction_data, pos, reader, br, histograms);
+        }
+        let wp_te = self.wp_state.compute_properties_interior(
+            prediction_data,
+            pos,
+            &self.inner.references,
+            self.inner.property_buffer,
+        );
+        let leaf = find_flat_leaf(self.inner.nodes, self.inner.property_buffer);
+        let dec = self
+            .reader
+            .read(reader, histograms, br, leaf.context as usize);
+        let wp_pred = self
+            .wp_state
+            .predict_with_errors_interior(pos, &prediction_data, wp_te);
+        let prediction_result = leaf.predict(prediction_data, wp_pred);
         let val = make_pixel(dec, prediction_result.multiplier, prediction_result.guess);
         self.wp_state.update_errors(val, pos);
         val
