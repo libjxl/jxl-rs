@@ -16,7 +16,7 @@ use crate::frame::modular::decode::common::{
 use crate::frame::modular::decode::specialized_trees::bitset_tree::{
     BitsetTree, BitsetTreeInner, BitsetTreeScratch,
 };
-use crate::frame::modular::flat_tree::{FlatTreeNode, predict_flat};
+use crate::frame::modular::flat_tree::{FlatTreeNode, find_flat_leaf};
 use crate::frame::modular::predict::{
     PredictionData, WeightedPredictorScratch, WeightedPredictorState, clamped_gradient,
 };
@@ -193,12 +193,8 @@ impl<WP: MaybeWeightedPredictor> ModularChannelDecoder for FlatTree<'_, WP> {
             &self.inner.references,
             self.inner.property_buffer,
         );
-        let prediction_result = predict_flat(
-            self.inner.nodes,
-            prediction_data,
-            wp_pred,
-            self.inner.property_buffer,
-        );
+        let leaf = find_flat_leaf(self.inner.nodes, self.inner.property_buffer);
+        let prediction_result = leaf.predict(prediction_data, wp_pred);
         let dec = self
             .reader
             .read(reader, histograms, br, prediction_result.context as usize);

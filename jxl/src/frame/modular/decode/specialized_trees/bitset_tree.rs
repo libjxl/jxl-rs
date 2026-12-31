@@ -14,7 +14,7 @@ use crate::frame::modular::decode::specialized_trees::{
 };
 use crate::frame::modular::flat_tree::TreeLeaf;
 use crate::frame::modular::predict::PredictionData;
-use crate::frame::modular::tree::{PredictionResult, TreeNode};
+use crate::frame::modular::tree::TreeNode;
 use crate::frame::modular::{ModularChannel, ModularStorage};
 use crate::util::box_array;
 
@@ -201,11 +201,7 @@ impl<'a> BitsetTreeInner<'a> {
 
     #[inline(always)]
     #[allow(clippy::needless_range_loop)]
-    fn predict_impl<const PROPERTIES: usize, const LEAF_BUCKETS: usize>(
-        &self,
-        prediction_data: PredictionData,
-        wp_pred: i64,
-    ) -> PredictionResult {
+    fn find_leaf_impl<const PROPERTIES: usize, const LEAF_BUCKETS: usize>(&self) -> TreeLeaf {
         let p_to_idx = {
             #[inline(always)]
             |p: i32| (p.clamp(LUT_MIN_SPLITVAL, LUT_MAX_SPLITVAL) - LUT_MIN_SPLITVAL) as usize
@@ -215,7 +211,7 @@ impl<'a> BitsetTreeInner<'a> {
             let index = p_to_idx(p);
             let leaf = self.property_luts[0][index];
             // No need to look at masks for a single property.
-            return self.leaves[leaf as usize].predict(prediction_data, wp_pred);
+            return self.leaves[leaf as usize];
         }
 
         let mut masks = [!0u64; 4];
@@ -242,27 +238,27 @@ impl<'a> BitsetTreeInner<'a> {
         } else {
             192 + masks[3].trailing_zeros()
         };
-        self.leaves[leaf as usize].predict(prediction_data, wp_pred)
+        self.leaves[leaf as usize]
     }
 
     #[inline(always)]
-    fn predict(&self, prediction_data: PredictionData, wp_pred: i64) -> PredictionResult {
+    fn find_leaf(&self) -> TreeLeaf {
         match (self.num_properties, self.num_leaf_buckets) {
-            (1, _) => self.predict_impl::<1, 0>(prediction_data, wp_pred),
-            (2, 1) => self.predict_impl::<2, 1>(prediction_data, wp_pred),
-            (2, _) => self.predict_impl::<2, 4>(prediction_data, wp_pred),
-            (3, 1) => self.predict_impl::<3, 1>(prediction_data, wp_pred),
-            (3, _) => self.predict_impl::<3, 4>(prediction_data, wp_pred),
-            (4, 1) => self.predict_impl::<4, 1>(prediction_data, wp_pred),
-            (4, _) => self.predict_impl::<4, 4>(prediction_data, wp_pred),
-            (5, 1) => self.predict_impl::<5, 1>(prediction_data, wp_pred),
-            (5, _) => self.predict_impl::<5, 4>(prediction_data, wp_pred),
-            (6, 1) => self.predict_impl::<6, 1>(prediction_data, wp_pred),
-            (6, _) => self.predict_impl::<6, 4>(prediction_data, wp_pred),
-            (7, 1) => self.predict_impl::<7, 1>(prediction_data, wp_pred),
-            (7, _) => self.predict_impl::<7, 4>(prediction_data, wp_pred),
-            (_, 1) => self.predict_impl::<8, 1>(prediction_data, wp_pred),
-            (_, _) => self.predict_impl::<8, 4>(prediction_data, wp_pred),
+            (1, _) => self.find_leaf_impl::<1, 0>(),
+            (2, 1) => self.find_leaf_impl::<2, 1>(),
+            (2, _) => self.find_leaf_impl::<2, 4>(),
+            (3, 1) => self.find_leaf_impl::<3, 1>(),
+            (3, _) => self.find_leaf_impl::<3, 4>(),
+            (4, 1) => self.find_leaf_impl::<4, 1>(),
+            (4, _) => self.find_leaf_impl::<4, 4>(),
+            (5, 1) => self.find_leaf_impl::<5, 1>(),
+            (5, _) => self.find_leaf_impl::<5, 4>(),
+            (6, 1) => self.find_leaf_impl::<6, 1>(),
+            (6, _) => self.find_leaf_impl::<6, 4>(),
+            (7, 1) => self.find_leaf_impl::<7, 1>(),
+            (7, _) => self.find_leaf_impl::<7, 4>(),
+            (_, 1) => self.find_leaf_impl::<8, 1>(),
+            (_, _) => self.find_leaf_impl::<8, 4>(),
         }
     }
 }
@@ -310,7 +306,8 @@ impl<WP: MaybeWeightedPredictor> ModularChannelDecoder for BitsetTree<'_, WP> {
             &self.inner.references,
             self.inner.property_buffer,
         );
-        let prediction_result: PredictionResult = self.inner.predict(prediction_data, wp_pred);
+        let leaf = self.inner.find_leaf();
+        let prediction_result = leaf.predict(prediction_data, wp_pred);
         let dec = self
             .reader
             .read(reader, histograms, br, prediction_result.context as usize);

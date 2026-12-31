@@ -51,13 +51,7 @@ pub(super) enum FlatTreeNode {
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn predict_flat(
-    flat_tree: &[FlatTreeNode],
-    prediction_data: PredictionData,
-    wp_pred: i64,
-    property_buffer: &mut [i32; 256],
-) -> PredictionResult {
+pub(super) fn find_flat_leaf(flat_tree: &[FlatTreeNode], property_buffer: &[i32; 256]) -> TreeLeaf {
     let mut pos = 0;
     loop {
         // Removing this bound check doesn't seem to have a significant effect.
@@ -76,7 +70,7 @@ pub(super) fn predict_flat(
                 pos = child_id as usize + if p0 { 2 | p2 as usize } else { p1 as usize };
             }
             FlatTreeNode::Leaf(l) => {
-                return l.predict(prediction_data, wp_pred);
+                return l;
             }
         };
     }
