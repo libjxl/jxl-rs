@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::bit_reader::BitReader;
 use crate::entropy_coding::decode::{Histograms, SymbolReader, unpack_signed};
 use crate::error::Result;
-use crate::frame::modular::decode::channel::ModularChannelDecoder;
+use crate::frame::modular::decode::channel::{ModularChannelDecoder, ModularRowDecoder};
 use crate::frame::modular::decode::common::{
     References, init_properties_and_references, make_pixel, precompute_references,
 };
@@ -450,18 +450,7 @@ struct NoTreeZero {
     offset: i64,
 }
 
-impl ModularChannelDecoder for NoTreeZero {
-    #[inline(never)]
-    fn decode_one(
-        &mut self,
-        _prediction_data: PredictionData,
-        _pos: (usize, usize),
-        _reader: &mut SymbolReader,
-        _br: &mut BitReader,
-        _histograms: &Histograms,
-    ) -> i32 {
-        unreachable!()
-    }
+impl ModularRowDecoder for NoTreeZero {
     #[inline(never)]
     fn decode_row(
         &mut self,
@@ -529,7 +518,7 @@ pub struct TreeScratch {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) -> Result<()>>(
+pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularRowDecoder) -> Result<()>>(
     tree: &Tree,
     channel: usize,
     stream: usize,

@@ -76,6 +76,22 @@ pub(super) fn sync_scratch(
     }
 }
 
+pub(super) trait ModularRowDecoder {
+    // Note: scratch is None iff modular buffers are 32-bit, otherwise buffers are 16-bit.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_row(
+        &mut self,
+        buffers: &mut [&mut ModularChannel],
+        chan: usize,
+        histograms: &Histograms,
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        y: usize,
+        xsize: usize,
+        scratch: Option<&mut [Vec<i32>; 3]>,
+    );
+}
+
 pub(super) trait ModularChannelDecoder {
     #[inline(always)]
     fn needs_toptop(&self) -> bool {
@@ -92,8 +108,9 @@ pub(super) trait ModularChannelDecoder {
         br: &mut BitReader,
         histograms: &Histograms,
     ) -> i32;
+}
 
-    // Note: scratch is None iff modular buffers are 32-bit, otherwise buffers are 16-bit.
+impl<T: ModularChannelDecoder> ModularRowDecoder for T {
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn decode_row(
@@ -217,23 +234,7 @@ impl<'a> FullTree<'a> {
     }
 }
 
-impl<'a> ModularChannelDecoder for FullTree<'a> {
-    fn init_row(&mut self, buffers: &mut [&mut ModularChannel], chan: usize, y: usize) {
-        precompute_references(buffers, chan, y, &mut self.references, self.storage);
-        self.property_buffer[9] = 0;
-    }
-
-    fn decode_one(
-        &mut self,
-        _prediction_data: PredictionData,
-        _pos: (usize, usize),
-        _reader: &mut SymbolReader,
-        _br: &mut BitReader,
-        _histograms: &Histograms,
-    ) -> i32 {
-        unreachable!()
-    }
-
+impl<'a> ModularRowDecoder for FullTree<'a> {
     fn decode_row(
         &mut self,
         buffers: &mut [&mut ModularChannel],
@@ -245,7 +246,8 @@ impl<'a> ModularChannelDecoder for FullTree<'a> {
         xsize: usize,
         mut scratch: Option<&mut [Vec<i32>; 3]>,
     ) {
-        self.init_row(buffers, chan, y);
+        precompute_references(buffers, chan, y, &mut self.references, self.storage);
+        self.property_buffer[9] = 0;
 
         rows!(row, row_top, row_toptop, buffers[chan], y, scratch, xsize);
 
@@ -272,7 +274,7 @@ impl<'a> ModularChannelDecoder for FullTree<'a> {
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn decode_modular_channel_impl(
-    t: &mut dyn ModularChannelDecoder,
+    t: &mut dyn ModularRowDecoder,
     buffers: &mut [&mut ModularChannel],
     chan: usize,
     histo: &Histograms,
