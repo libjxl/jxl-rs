@@ -270,26 +270,21 @@ struct WpOnly<'a, R> {
 }
 
 impl<'a, R: Reader> WpOnly<'a, R> {
-    fn new(
-        tree: &[TreeNode],
-        header: &GroupHeader,
-        xsize: usize,
-        reader: R,
-        lut: &'a mut [u8; LUT_TABLE_SIZE],
-        lut_stack: &mut Vec<RangeAndNode>,
-        wp_scratch: &'a mut WeightedPredictorScratch,
-    ) -> Option<Self> {
-        let lut = make_lut(tree, lut, lut_stack)?;
-        let wp_state = WeightedPredictorState::new(&header.wp_header, xsize, wp_scratch);
-        Some(Self {
+    fn new(lut: &'a [u8; LUT_TABLE_SIZE], wp_state: WeightedPredictorState<'a>, reader: R) -> Self {
+        Self {
             lut,
             wp_state,
             reader,
-        })
+        }
     }
 }
 
 impl<'a, R: Reader> ModularChannelDecoder for WpOnly<'a, R> {
+    #[inline(always)]
+    fn needs_toptop(&self) -> bool {
+        false
+    }
+
     #[inline(always)]
     fn decode_one(
         &mut self,
@@ -299,7 +294,9 @@ impl<'a, R: Reader> ModularChannelDecoder for WpOnly<'a, R> {
         br: &mut BitReader,
         histograms: &Histograms,
     ) -> i32 {
-        let (wp_pred, property) = self.wp_state.predict_and_property(pos, &prediction_data);
+        let (wp_pred, property) = self
+            .wp_state
+            .predict_and_property_default(pos, &prediction_data);
         let ctx = self.lut[(property as i64 - LUT_MIN_SPLITVAL as i64)
             .clamp(0, LUT_TABLE_SIZE as i64 - 1) as usize];
         let dec = self.reader.read(reader, histograms, br, ctx as usize);
@@ -686,30 +683,16 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularRowDecoder) -> R
     let wp_only = used_properties == 1 << WEIGHTED_PROPERTY
         && used_predictors == 1 << (Predictor::Weighted as usize);
 
-    if !has_large_split && wp_only {
+    if !has_large_split && wp_only && WeightedPredictorState::is_default_p_header(&header.wp_header)
+    {
         let lut_scratch = &mut bitset_tree_scratch.property_luts[0];
-        if !uses_non420 {
-            if let Some(mut wp) = WpOnly::new(
-                pruned_tree,
-                header,
-                xsize,
-                Reader420NoLz,
-                lut_scratch,
-                lut_stack,
-                wp_scratch,
-            ) {
-                return run(&mut wp);
+        if let Some(lut) = make_lut(pruned_tree, lut_scratch, lut_stack) {
+            let wp_state = WeightedPredictorState::new(&header.wp_header, xsize, wp_scratch);
+            if !uses_non420 {
+                return run(&mut WpOnly::new(lut, wp_state, Reader420NoLz));
+            } else {
+                return run(&mut WpOnly::new(lut, wp_state, ReaderGeneric));
             }
-        } else if let Some(mut wp) = WpOnly::new(
-            pruned_tree,
-            header,
-            xsize,
-            ReaderGeneric,
-            lut_scratch,
-            lut_stack,
-            wp_scratch,
-        ) {
-            return run(&mut wp);
         }
     }
 

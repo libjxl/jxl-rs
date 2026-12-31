@@ -351,6 +351,17 @@ impl<'a> WeightedPredictorState<'a> {
         }
     }
 
+    #[inline(always)]
+    pub fn is_default_p_header(wp_header: &WeightedHeader) -> bool {
+        wp_header.p1c == 16
+            && wp_header.p2c == 10
+            && wp_header.p3ca == 7
+            && wp_header.p3cb == 7
+            && wp_header.p3cc == 7
+            && wp_header.p3cd == 0
+            && wp_header.p3ce == 0
+    }
+
     pub fn save_state(&self, wp_image: &mut Image<i32>) {
         let [d_err, d0, d1, d2, d3] = wp_image.distinct_rows_mut([0, 1, 2, 3, 4]);
         for (((((d_err, d0), d1), d2), d3), s) in d_err
@@ -387,7 +398,7 @@ impl<'a> WeightedPredictorState<'a> {
 
     // Note: optimizations in this function are a bit finnicky.
     #[inline(always)]
-    pub fn predict_and_property(
+    fn predict_and_property_impl<const DEFAULT_ONLY: bool>(
         &mut self,
         pos: (usize, usize),
         data: &PredictionData,
@@ -469,7 +480,7 @@ impl<'a> WeightedPredictorState<'a> {
         let ne = add_bits(data.topright);
 
         let p0 = w + ne - n;
-        let (p1, p2, p3) = if self.mode == 0 {
+        let (p1, p2, p3) = if DEFAULT_ONLY || self.mode == 0 {
             (
                 n - ((sum_wn + te_ne) >> 1),
                 w - (((sum_wn + te_nw) * 10) >> 5),
@@ -520,6 +531,24 @@ impl<'a> WeightedPredictorState<'a> {
         self.prediction = [p0, p1, p2, p3];
         self.pred = pred;
         ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, p)
+    }
+
+    #[inline(always)]
+    pub fn predict_and_property_default(
+        &mut self,
+        pos: (usize, usize),
+        data: &PredictionData,
+    ) -> (i64, i32) {
+        self.predict_and_property_impl::<true>(pos, data)
+    }
+
+    #[inline(always)]
+    pub fn predict_and_property(
+        &mut self,
+        pos: (usize, usize),
+        data: &PredictionData,
+    ) -> (i64, i32) {
+        self.predict_and_property_impl::<false>(pos, data)
     }
 
     #[inline(always)]
