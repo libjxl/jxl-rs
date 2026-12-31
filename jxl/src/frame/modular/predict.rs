@@ -524,6 +524,41 @@ impl<'a> WeightedPredictorState<'a> {
         (pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS
     }
 
+    #[inline(always)]
+    pub fn property_and_errors_interior(&self, pos: (usize, usize)) -> (i32, WpTrueErrors) {
+        let x = pos.0 & (isize::MAX as usize);
+        let cur_row = (pos.1 & 1) ^ 1;
+        let prev_row = pos.1 & 1;
+
+        let win = &self.buffers[x..x + 3];
+        let te = WpTrueErrors {
+            w: win[0][cur_row].error,
+            nw: win[0][prev_row].error,
+            n: win[1][prev_row].error,
+            ne: win[2][prev_row].error,
+        };
+        (te.max_abs(), te)
+    }
+
+    #[inline(always)]
+    pub fn predict_with_errors_interior(
+        &mut self,
+        pos: (usize, usize),
+        data: &PredictionData,
+        te: WpTrueErrors,
+    ) -> i64 {
+        let x = pos.0 & (isize::MAX as usize);
+        let prev_row = pos.1 & 1;
+        let win = &self.buffers[x - 1..x + 2];
+        self.finish_pred::<false>(
+            data,
+            win[0][prev_row].pred_errors,
+            win[1][prev_row].pred_errors,
+            win[2][prev_row].pred_errors,
+            te,
+        )
+    }
+
     // Note: optimizations in this function are a bit finnicky.
     #[inline(always)]
     pub fn predict_and_property_default_interior(
@@ -710,6 +745,69 @@ mod tests {
                         expected,
                         "err_lut mismatch for w={w}, err={err}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn specialized_paths_match_generic() {
+        let mode1 = WeightedHeader {
+            all_default: false,
+            p1c: 8,
+            p2c: 8,
+            p3ca: 4,
+            p3cb: 0,
+            p3cc: 3,
+            p3cd: 23,
+            p3ce: 2,
+            w0: 13,
+            w1: 12,
+            w2: 12,
+            w3: 11,
+        };
+
+        for wp_header in [
+            WeightedHeader::default(&crate::headers::encodings::Empty {}),
+            mode1,
+        ] {
+            let (xsize, ysize) = (10, 6);
+            let mut sc = (
+                super::WeightedPredictorScratch::default(),
+                super::WeightedPredictorScratch::default(),
+            );
+            let mut spec = WeightedPredictorState::new(&wp_header, xsize, &mut sc.0);
+            let mut generic = WeightedPredictorState::new(&wp_header, xsize, &mut sc.1);
+            generic.mode = 255;
+            generic.err_lut_limit = 0;
+
+            let mut rng = SimpleRandom::new();
+            let mut next_sample = || (rng.next() % 1024) as i32 - 512;
+            for y in 0..ysize {
+                for x in 0..xsize {
+                    let data = PredictionData {
+                        top: next_sample(),
+                        left: next_sample(),
+                        topright: next_sample(),
+                        topleft: next_sample(),
+                        toptop: next_sample(),
+                        ..Default::default()
+                    };
+                    let val = next_sample();
+                    let expected = generic.predict_and_property((x, y), &data);
+                    let got = if x >= 2 && x + 2 < xsize {
+                        if wp_header.all_default && (x + y) % 2 == 0 {
+                            spec.predict_and_property_default_interior((x, y), &data)
+                        } else {
+                            let (p, te) = spec.property_and_errors_interior((x, y));
+                            (spec.predict_with_errors_interior((x, y), &data, te), p)
+                        }
+                    } else {
+                        spec.predict_and_property((x, y), &data)
+                    };
+                    assert_eq!(got, expected, "mismatch at ({x}, {y})");
+                    generic.update_errors(val, (x, y));
+                    spec.update_errors(val, (x, y));
                 }
             }
         }

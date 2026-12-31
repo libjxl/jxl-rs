@@ -315,4 +315,35 @@ impl<WP: MaybeWeightedPredictor> ModularChannelDecoder for BitsetTree<'_, WP> {
         self.wp_state.update_errors(val, pos);
         val
     }
+
+    #[inline(always)]
+    fn decode_one_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        if !WP::HAS_WP {
+            return self.decode_one(prediction_data, pos, reader, br, histograms);
+        }
+        let wp_te = self.wp_state.compute_properties_interior(
+            prediction_data,
+            pos,
+            &self.inner.references,
+            self.inner.property_buffer,
+        );
+        let leaf = self.inner.find_leaf();
+        let dec = self
+            .reader
+            .read(reader, histograms, br, leaf.context as usize);
+        let wp_pred = self
+            .wp_state
+            .predict_with_errors_interior(pos, &prediction_data, wp_te);
+        let prediction_result = leaf.predict(prediction_data, wp_pred);
+        let val = make_pixel(dec, prediction_result.multiplier, prediction_result.guess);
+        self.wp_state.update_errors(val, pos);
+        val
+    }
 }
