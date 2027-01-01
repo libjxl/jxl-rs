@@ -74,6 +74,7 @@ impl SimdDescriptor for Avx512Descriptor {
         }
     }
 
+    #[inline(always)]
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline(never)]

@@ -71,6 +71,7 @@ impl SimdDescriptor for NeonDescriptor {
         self
     }
 
+    #[inline(always)]
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R {
         #[target_feature(enable = "neon")]
         #[inline(never)]

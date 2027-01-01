@@ -155,6 +155,7 @@ impl SimdDescriptor for AvxDescriptor {
         }
     }
 
+    #[inline(always)]
     fn call<R>(self, f: impl FnOnce(Self) -> R) -> R {
         #[target_feature(enable = "avx2,fma,f16c")]
         #[inline(never)]
