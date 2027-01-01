@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use jxl_simd::{F32SimdVec, SimdDescriptor, simd_function};
+use jxl_simd::{F32SimdVec, SimdDescriptor, SimdMask, simd_function};
 
 use crate::api::{
     JxlColorEncoding, JxlPrimaries, JxlTransferFunction, JxlWhitePoint, adapt_to_xyz_d50,
@@ -319,14 +319,21 @@ simd_function!(
             }
             TransferFunction::Gamma(g) => {
                 let g_vec = D::F32Vec::splat(d, *g);
+                let zero = D::F32Vec::zero(d);
+                let min_pos = D::F32Vec::splat(d, f32::MIN_POSITIVE);
                 process_xyb(d, params, xsize, x, y, b, {
                     #[inline(always)]
                     |[r, g, b]| {
-                        [
-                            crate::util::fast_powf_simd(d, r.abs(), g_vec).copysign(r),
-                            crate::util::fast_powf_simd(d, g.abs(), g_vec).copysign(g),
-                            crate::util::fast_powf_simd(d, b.abs(), g_vec).copysign(b),
-                        ]
+                        let gamma = {
+                            #[inline(always)]
+                            |v: D::F32Vec| {
+                                v.gt(min_pos).if_then_else_f32(
+                                    crate::util::fast_powf_simd(d, v.max(min_pos), g_vec),
+                                    zero,
+                                )
+                            }
+                        };
+                        [gamma(r), gamma(g), gamma(b)]
                     }
                 });
             }

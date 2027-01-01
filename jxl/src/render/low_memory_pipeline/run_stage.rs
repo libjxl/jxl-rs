@@ -17,8 +17,7 @@ pub struct ExtraInfo {
     pub(super) out_extra_x: usize,
     pub(super) current_row: usize,
     pub(super) group_x0: usize,
-    pub(super) start_of_row: bool,
-    pub(super) end_of_row: bool,
+    pub(super) image_width: usize,
     pub(super) image_height: usize,
     pub(super) previous_call_was_previous_row: bool,
 }
@@ -37,18 +36,18 @@ impl<T: RenderPipelineInPlaceStage> RunInPlaceStage<RowBuffer> for T {
             current_row,
             group_x0,
             out_extra_x,
+            image_width,
             image_height: _,
-            start_of_row,
-            end_of_row,
             previous_call_was_previous_row,
         }: ExtraInfo,
         buffers: &mut [&mut RowBuffer],
         state: Option<&mut ErasedLocalState>,
     ) {
         let x0 = RowBuffer::x0_offset::<T::Type>();
-        let xpre = if start_of_row { 0 } else { out_extra_x };
+        let xpre = out_extra_x.min(group_x0);
+        let xpost = out_extra_x.min(image_width - group_x0 - xsize);
         let xstart = x0 - xpre;
-        let xend = x0 + xsize + if end_of_row { 0 } else { out_extra_x };
+        let xend = x0 + xsize + xpost;
         let mut rows: ChannelVec<_> = buffers
             .iter_mut()
             .map(|x| &mut x.get_row_mut::<T::Type>(current_row)[xstart..])
@@ -73,9 +72,8 @@ impl<T: RenderPipelineInOutStage> RunInOutStage<RowBuffer> for T {
             current_row,
             group_x0,
             out_extra_x,
+            image_width,
             image_height,
-            start_of_row,
-            end_of_row,
             previous_call_was_previous_row,
         }: ExtraInfo,
         input_buffers: &[&RowBuffer],
@@ -83,19 +81,11 @@ impl<T: RenderPipelineInOutStage> RunInOutStage<RowBuffer> for T {
         state: Option<&mut ErasedLocalState>,
     ) {
         let x0 = RowBuffer::x0_offset::<T::InputT>();
-        let xpre = if start_of_row {
-            0
-        } else {
-            out_extra_x.shrc(T::SHIFT.0)
-        };
+        let extra_in = out_extra_x.shrc(T::SHIFT.0);
+        let xpre = extra_in.min(group_x0);
+        let xpost = extra_in.min(image_width - group_x0 - xsize);
         let xstart = x0 - xpre;
-        let xend = x0
-            + xsize
-            + if end_of_row {
-                0
-            } else {
-                out_extra_x.shrc(T::SHIFT.0)
-            };
+        let xend = x0 + xsize + xpost;
 
         let input_rows = Channels::from_row_buffers(
             input_buffers,

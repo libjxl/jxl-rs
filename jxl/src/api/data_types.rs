@@ -56,29 +56,6 @@ impl JxlColorType {
     }
 }
 
-#[cfg(test)]
-mod test {
-    use super::JxlColorType;
-
-    #[test]
-    fn add_alpha() {
-        for (color_type, expected) in [
-            (JxlColorType::Grayscale, Some(JxlColorType::GrayscaleAlpha)),
-            (
-                JxlColorType::GrayscaleAlpha,
-                Some(JxlColorType::GrayscaleAlpha),
-            ),
-            (JxlColorType::Rgb, Some(JxlColorType::Rgba)),
-            (JxlColorType::Rgba, Some(JxlColorType::Rgba)),
-            (JxlColorType::Bgr, Some(JxlColorType::Bgra)),
-            (JxlColorType::Bgra, Some(JxlColorType::Bgra)),
-            (JxlColorType::Cmyk, None),
-        ] {
-            assert_eq!(color_type.add_alpha(), expected);
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Endianness {
     LittleEndian,
@@ -377,4 +354,27 @@ pub enum JxlBytesNeeded {
     LowerBound(usize),
     /// Not enough information is available to estimate the required bytes.
     Unknown,
+}
+
+#[cfg(test)]
+mod test {
+    use super::JxlColorType;
+
+    #[test]
+    fn add_alpha() {
+        for (color_type, expected) in [
+            (JxlColorType::Grayscale, Some(JxlColorType::GrayscaleAlpha)),
+            (
+                JxlColorType::GrayscaleAlpha,
+                Some(JxlColorType::GrayscaleAlpha),
+            ),
+            (JxlColorType::Rgb, Some(JxlColorType::Rgba)),
+            (JxlColorType::Rgba, Some(JxlColorType::Rgba)),
+            (JxlColorType::Bgr, Some(JxlColorType::Bgra)),
+            (JxlColorType::Bgra, Some(JxlColorType::Bgra)),
+            (JxlColorType::Cmyk, None),
+        ] {
+            assert_eq!(color_type.add_alpha(), expected);
+        }
+    }
 }

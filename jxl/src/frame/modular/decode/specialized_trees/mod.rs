@@ -9,18 +9,19 @@ use std::ops::Range;
 use crate::bit_reader::BitReader;
 use crate::entropy_coding::decode::{Histograms, SymbolReader, unpack_signed};
 use crate::error::Result;
-use crate::frame::modular::decode::channel::ModularChannelDecoder;
+use crate::frame::modular::decode::channel::{ModularChannelDecoder, ModularRowDecoder};
 use crate::frame::modular::decode::common::{
     References, init_properties_and_references, make_pixel, precompute_references,
 };
 use crate::frame::modular::decode::specialized_trees::bitset_tree::{
     BitsetTree, BitsetTreeInner, BitsetTreeScratch,
 };
-use crate::frame::modular::flat_tree::{FlatTreeNode, predict_flat};
+use crate::frame::modular::flat_tree::{FlatTreeNode, find_flat_leaf};
 use crate::frame::modular::predict::{
-    PredictionData, WeightedPredictorScratch, WeightedPredictorState, clamped_gradient,
+    PredictionData, WeightedPredictorScratch, WeightedPredictorState, WpTrueErrors,
+    clamped_gradient,
 };
-use crate::frame::modular::tree::{TreeNode, compute_properties};
+use crate::frame::modular::tree::{TreeNode, compute_properties, compute_properties_only};
 use crate::frame::modular::{ModularChannel, ModularStorage, Predictor, Tree};
 use crate::headers::modular::GroupHeader;
 use crate::image::ImageRectMut;
@@ -28,6 +29,8 @@ use crate::image::ImageRectMut;
 mod bitset_tree;
 
 trait MaybeWeightedPredictor: Sized {
+    const HAS_WP: bool = false;
+
     fn compute_properties(
         &mut self,
         prediction_data: PredictionData,
@@ -35,7 +38,24 @@ trait MaybeWeightedPredictor: Sized {
         references: &References,
         prop_buffer: &mut [i32; 256],
     ) -> i64;
-    fn update_errors(&mut self, _val: i32, _pos: (usize, usize)) {}
+    fn compute_properties_interior(
+        &mut self,
+        _: PredictionData,
+        _: (usize, usize),
+        _: &References,
+        _: &mut [i32; 256],
+    ) -> WpTrueErrors {
+        unreachable!()
+    }
+    fn predict_with_errors_interior(
+        &mut self,
+        _: (usize, usize),
+        _: &PredictionData,
+        _: WpTrueErrors,
+    ) -> i64 {
+        unreachable!()
+    }
+    fn update_errors(&mut self, val: i32, pos: (usize, usize));
 }
 
 impl MaybeWeightedPredictor for () {
@@ -49,9 +69,13 @@ impl MaybeWeightedPredictor for () {
     ) -> i64 {
         compute_properties(prediction_data, None, pos.0, pos.1, references, prop_buffer)
     }
+    #[inline(always)]
+    fn update_errors(&mut self, _: i32, _: (usize, usize)) {}
 }
 
 impl MaybeWeightedPredictor for WeightedPredictorState<'_> {
+    const HAS_WP: bool = true;
+
     #[inline(always)]
     fn compute_properties(
         &mut self,
@@ -68,6 +92,34 @@ impl MaybeWeightedPredictor for WeightedPredictorState<'_> {
             references,
             prop_buffer,
         )
+    }
+    #[inline(always)]
+    fn compute_properties_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        references: &References,
+        prop_buffer: &mut [i32; 256],
+    ) -> WpTrueErrors {
+        let (wp_prop, te) = self.property_and_errors_interior(pos);
+        compute_properties_only(
+            prediction_data,
+            wp_prop,
+            pos.0,
+            pos.1,
+            references,
+            prop_buffer,
+        );
+        te
+    }
+    #[inline(always)]
+    fn predict_with_errors_interior(
+        &mut self,
+        pos: (usize, usize),
+        prediction_data: &PredictionData,
+        te: WpTrueErrors,
+    ) -> i64 {
+        WeightedPredictorState::predict_with_errors_interior(self, pos, prediction_data, te)
     }
     #[inline(always)]
     fn update_errors(&mut self, val: i32, pos: (usize, usize)) {
@@ -193,15 +245,42 @@ impl<WP: MaybeWeightedPredictor> ModularChannelDecoder for FlatTree<'_, WP> {
             &self.inner.references,
             self.inner.property_buffer,
         );
-        let prediction_result = predict_flat(
-            self.inner.nodes,
-            prediction_data,
-            wp_pred,
-            self.inner.property_buffer,
-        );
+        let leaf = find_flat_leaf(self.inner.nodes, self.inner.property_buffer);
+        let prediction_result = leaf.predict(prediction_data, wp_pred);
         let dec = self
             .reader
             .read(reader, histograms, br, prediction_result.context as usize);
+        let val = make_pixel(dec, prediction_result.multiplier, prediction_result.guess);
+        self.wp_state.update_errors(val, pos);
+        val
+    }
+
+    #[inline(always)]
+    fn decode_one_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        if !WP::HAS_WP {
+            return self.decode_one(prediction_data, pos, reader, br, histograms);
+        }
+        let wp_te = self.wp_state.compute_properties_interior(
+            prediction_data,
+            pos,
+            &self.inner.references,
+            self.inner.property_buffer,
+        );
+        let leaf = find_flat_leaf(self.inner.nodes, self.inner.property_buffer);
+        let dec = self
+            .reader
+            .read(reader, histograms, br, leaf.context as usize);
+        let wp_pred = self
+            .wp_state
+            .predict_with_errors_interior(pos, &prediction_data, wp_te);
+        let prediction_result = leaf.predict(prediction_data, wp_pred);
         let val = make_pixel(dec, prediction_result.multiplier, prediction_result.guess);
         self.wp_state.update_errors(val, pos);
         val
@@ -274,26 +353,21 @@ struct WpOnly<'a, R> {
 }
 
 impl<'a, R: Reader> WpOnly<'a, R> {
-    fn new(
-        tree: &[TreeNode],
-        header: &GroupHeader,
-        xsize: usize,
-        reader: R,
-        lut: &'a mut [u8; LUT_TABLE_SIZE],
-        lut_stack: &mut Vec<RangeAndNode>,
-        wp_scratch: &'a mut WeightedPredictorScratch,
-    ) -> Option<Self> {
-        let lut = make_lut(tree, lut, lut_stack)?;
-        let wp_state = WeightedPredictorState::new(&header.wp_header, xsize, wp_scratch);
-        Some(Self {
+    fn new(lut: &'a [u8; LUT_TABLE_SIZE], wp_state: WeightedPredictorState<'a>, reader: R) -> Self {
+        Self {
             lut,
             wp_state,
             reader,
-        })
+        }
     }
 }
 
 impl<'a, R: Reader> ModularChannelDecoder for WpOnly<'a, R> {
+    #[inline(always)]
+    fn needs_toptop(&self) -> bool {
+        false
+    }
+
     #[inline(always)]
     fn decode_one(
         &mut self,
@@ -304,6 +378,26 @@ impl<'a, R: Reader> ModularChannelDecoder for WpOnly<'a, R> {
         histograms: &Histograms,
     ) -> i32 {
         let (wp_pred, property) = self.wp_state.predict_and_property(pos, &prediction_data);
+        let ctx = self.lut[(property as i64 - LUT_MIN_SPLITVAL as i64)
+            .clamp(0, LUT_TABLE_SIZE as i64 - 1) as usize];
+        let dec = self.reader.read(reader, histograms, br, ctx as usize);
+        let val = dec.wrapping_add(wp_pred as i32);
+        self.wp_state.update_errors(val, pos);
+        val
+    }
+
+    #[inline(always)]
+    fn decode_one_interior(
+        &mut self,
+        prediction_data: PredictionData,
+        pos: (usize, usize),
+        reader: &mut SymbolReader,
+        br: &mut BitReader,
+        histograms: &Histograms,
+    ) -> i32 {
+        let (wp_pred, property) = self
+            .wp_state
+            .predict_and_property_default_interior(pos, &prediction_data);
         let ctx = self.lut[(property as i64 - LUT_MIN_SPLITVAL as i64)
             .clamp(0, LUT_TABLE_SIZE as i64 - 1) as usize];
         let dec = self.reader.read(reader, histograms, br, ctx as usize);
@@ -450,18 +544,7 @@ struct NoTreeZero {
     offset: i64,
 }
 
-impl ModularChannelDecoder for NoTreeZero {
-    #[inline(never)]
-    fn decode_one(
-        &mut self,
-        _prediction_data: PredictionData,
-        _pos: (usize, usize),
-        _reader: &mut SymbolReader,
-        _br: &mut BitReader,
-        _histograms: &Histograms,
-    ) -> i32 {
-        unreachable!()
-    }
+impl ModularRowDecoder for NoTreeZero {
     #[inline(never)]
     fn decode_row(
         &mut self,
@@ -529,7 +612,7 @@ pub struct TreeScratch {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) -> Result<()>>(
+pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularRowDecoder) -> Result<()>>(
     tree: &Tree,
     channel: usize,
     stream: usize,
@@ -701,30 +784,16 @@ pub(super) fn run_on_specialized_tree<F: FnOnce(&mut dyn ModularChannelDecoder) 
     let wp_only = used_properties == 1 << WEIGHTED_PROPERTY
         && used_predictors == 1 << (Predictor::Weighted as usize);
 
-    if !has_large_split && wp_only {
+    if !has_large_split && wp_only && WeightedPredictorState::is_default_p_header(&header.wp_header)
+    {
         let lut_scratch = &mut bitset_tree_scratch.property_luts[0];
-        if !uses_non420 {
-            if let Some(mut wp) = WpOnly::new(
-                pruned_tree,
-                header,
-                xsize,
-                Reader420NoLz,
-                lut_scratch,
-                lut_stack,
-                wp_scratch,
-            ) {
-                return run(&mut wp);
+        if let Some(lut) = make_lut(pruned_tree, lut_scratch, lut_stack) {
+            let wp_state = WeightedPredictorState::new(&header.wp_header, xsize, wp_scratch);
+            if !uses_non420 {
+                return run(&mut WpOnly::new(lut, wp_state, Reader420NoLz));
+            } else {
+                return run(&mut WpOnly::new(lut, wp_state, ReaderGeneric));
             }
-        } else if let Some(mut wp) = WpOnly::new(
-            pruned_tree,
-            header,
-            xsize,
-            ReaderGeneric,
-            lut_scratch,
-            lut_stack,
-            wp_scratch,
-        ) {
-            return run(&mut wp);
         }
     }
 

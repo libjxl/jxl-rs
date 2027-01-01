@@ -233,7 +233,8 @@ simd_function!(
 simd_function!(
     mul,
     d: D,
-    fn mul_impl(dst: &mut [f32], src: &[f32], xsize: usize, clamp: bool) {
+    fn mul_impl(dst: &mut [f32], src: &[f32], xsize: usize, clamp: bool, order: BlendOrder) {
+        let clamp_src = order == BlendOrder::Above;
         let lanes = D::F32Vec::LEN;
         let one = D::F32Vec::splat(d, 1.0);
         let zero = D::F32Vec::zero(d);
@@ -241,19 +242,29 @@ simd_function!(
         let src = &src[..xsize];
         let full_len = xsize - xsize % lanes;
         for x in (0..full_len).step_by(lanes) {
-            let mut s = D::F32Vec::load(d, &src[x..]);
+            let mut d_v = D::F32Vec::load(d, &dst[x..]);
+            let mut s_v = D::F32Vec::load(d, &src[x..]);
             if clamp {
-                s = s.max(zero).min(one);
+                if clamp_src {
+                    s_v = s_v.max(zero).min(one);
+                } else {
+                    d_v = d_v.max(zero).min(one);
+                }
             }
-            (D::F32Vec::load(d, &dst[x..]) * s).store(&mut dst[x..]);
+            (d_v * s_v).store(&mut dst[x..]);
         }
         if full_len < xsize {
             let x = full_len;
-            let mut s = load_vec(d, src, x);
+            let mut d_v = load_vec(d, dst, x);
+            let mut s_v = load_vec(d, src, x);
             if clamp {
-                s = s.max(zero).min(one);
+                if clamp_src {
+                    s_v = s_v.max(zero).min(one);
+                } else {
+                    d_v = d_v.max(zero).min(one);
+                }
             }
-            store_vec(d, load_vec(d, dst, x) * s, dst, x);
+            store_vec(d, d_v * s_v, dst, x);
         }
     }
 );
@@ -451,7 +462,10 @@ pub fn perform_blending(
                 }
             }
             PatchBlendMode::Mul => {
-                mul(ec_out, &fg[3 + i][..xsize], xsize, clamp);
+                mul(ec_out, &fg[3 + i][..xsize], xsize, clamp, BlendOrder::Above);
+            }
+            PatchBlendMode::MulBelow => {
+                mul(ec_out, &fg[3 + i][..xsize], xsize, clamp, BlendOrder::Below);
             }
             PatchBlendMode::Replace => {
                 ec_out.copy_from_slice(&fg[3 + i][..xsize]);
@@ -553,7 +567,24 @@ pub fn perform_blending(
         }
         PatchBlendMode::Mul => {
             for c in 0..3 {
-                mul(bg_color[c], &fg[c][..xsize], xsize, clamp);
+                mul(
+                    bg_color[c],
+                    &fg[c][..xsize],
+                    xsize,
+                    clamp,
+                    BlendOrder::Above,
+                );
+            }
+        }
+        PatchBlendMode::MulBelow => {
+            for c in 0..3 {
+                mul(
+                    bg_color[c],
+                    &fg[c][..xsize],
+                    xsize,
+                    clamp,
+                    BlendOrder::Below,
+                );
             }
         }
         PatchBlendMode::Replace => {
@@ -569,15 +600,10 @@ pub fn perform_blending(
 
 #[cfg(test)]
 mod tests {
-    fn clamp(x: f32) -> f32 {
-        x.clamp(0.0, 1.0)
-    }
-
     mod perform_blending_tests {
         use test_log::test;
 
         use super::super::*;
-        use super::*;
         use crate::headers::bit_depth::BitDepth;
         use crate::tests::assert_close;
 
@@ -634,11 +660,6 @@ mod tests {
         // For kAlphaWeightedAdd modes: Co = Cb + Cs * As
         fn expected_alpha_weighted_add(c_bg: f32, c_fg: f32, fg_a: f32) -> f32 {
             c_bg + c_fg * fg_a
-        }
-
-        // For kMul mode: Co = Cb * Cs
-        fn expected_mul_blend(c_bg: f32, c_fg: f32) -> f32 {
-            c_bg * c_fg
         }
 
         #[test]
@@ -905,38 +926,40 @@ mod tests {
 
         #[test]
         fn test_color_mul_with_clamp() {
-            let mut bg_r = [0.5];
-            let mut bg_g = [0.8];
-            let mut bg_b = [1.0];
-            let fg_r = [1.5];
-            let fg_g = [-0.2];
-            let fg_b = [0.5]; // fg values will be clamped
-            let expected_r = [expected_mul_blend(bg_r[0], clamp(fg_r[0]))]; // 0.5 * 1.0 = 0.5
-            let expected_g = [expected_mul_blend(bg_g[0], clamp(fg_g[0]))]; // 0.8 * 0.0 = 0.0
-            let expected_b = [expected_mul_blend(bg_b[0], clamp(fg_b[0]))]; // 1.0 * 0.5 = 0.5
-
-            let mut bg_channels: [&mut [f32]; 3] = [&mut bg_r, &mut bg_g, &mut bg_b];
-            let fg_channels: [&[f32]; 3] = [&fg_r, &fg_g, &fg_b];
-
-            let color_blending = PatchBlending {
-                mode: PatchBlendMode::Mul,
-                alpha_channel: 0, // Not used
-                clamp: true,      // Clamp fg values
-            };
-            let ec_blending: [PatchBlending; 0] = [];
-            let extra_channel_info: [ExtraChannelInfo; 0] = [];
-
+            let (mut bg_r, mut bg_g, mut bg_b) = ([0.5], [0.8], [1.0]);
+            let (fg_r, fg_g, fg_b) = ([1.5], [-0.2], [0.5]);
             blend(
-                &mut bg_channels,
-                &fg_channels,
-                &color_blending,
-                &ec_blending,
-                &extra_channel_info,
+                &mut [&mut bg_r, &mut bg_g, &mut bg_b],
+                &[&fg_r, &fg_g, &fg_b],
+                &PatchBlending {
+                    mode: PatchBlendMode::Mul,
+                    alpha_channel: 0,
+                    clamp: true,
+                },
+                &[],
+                &[],
             );
+            assert_close!(all, &bg_r, &[0.5], ABS_DELTA);
+            assert_close!(all, &bg_g, &[0.0], ABS_DELTA);
+            assert_close!(all, &bg_b, &[0.5], ABS_DELTA);
 
-            assert_close!(all, &bg_r, &expected_r, ABS_DELTA);
-            assert_close!(all, &bg_g, &expected_g, ABS_DELTA);
-            assert_close!(all, &bg_b, &expected_b, ABS_DELTA);
+            // MulBelow clamps bg instead of fg (used by frame blending where bg is the new frame).
+            let (mut bg_r, mut bg_g, mut bg_b) = ([1.5], [-0.2], [0.5]);
+            let (fg_r, fg_g, fg_b) = ([0.5], [2.0], [1.5]);
+            blend(
+                &mut [&mut bg_r, &mut bg_g, &mut bg_b],
+                &[&fg_r, &fg_g, &fg_b],
+                &PatchBlending {
+                    mode: PatchBlendMode::MulBelow,
+                    alpha_channel: 0,
+                    clamp: true,
+                },
+                &[],
+                &[],
+            );
+            assert_close!(all, &bg_r, &[0.5], ABS_DELTA);
+            assert_close!(all, &bg_g, &[0.0], ABS_DELTA);
+            assert_close!(all, &bg_b, &[0.75], ABS_DELTA);
         }
 
         #[test]
