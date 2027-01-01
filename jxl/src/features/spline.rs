@@ -328,9 +328,8 @@ impl QuantizedSpline {
         let max_color = color[0].max(color[1]).max(color[2]);
         let logcolor = 1u64.max(1u64.saturating_add(max_color).ceil_log2());
 
-        let weight_limit =
-            (((area_limit as f32 / logcolor as f32) / manhattan_distance.max(1) as f32).sqrt())
-                .ceil();
+        let denom = logcolor.saturating_mul(manhattan_distance.max(1));
+        let weight_limit = (area_limit / denom).isqrt() + 1;
 
         for i in 0..32 {
             let inv_dct_factor = if i == 0 { FRAC_1_SQRT_2 } else { 1.0 };
@@ -338,7 +337,7 @@ impl QuantizedSpline {
                 self.sigma_dct[i] as f32 * inv_dct_factor * CHANNEL_WEIGHT[3] * inv_quant;
 
             let weight_f = (inv_quant * self.sigma_dct[i].unsigned_abs() as f32).ceil();
-            let weight = weight_limit.min(weight_f.max(1.0)) as u64;
+            let weight = (weight_f.max(1.0) as u64).min(weight_limit);
             width_estimate = width_estimate
                 .saturating_add(weight.saturating_mul(weight).saturating_mul(logcolor));
         }
@@ -737,6 +736,7 @@ impl Splines {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_segment(
         &mut self,
         center: &Point,
@@ -744,14 +744,15 @@ impl Splines {
         color: [f32; 3],
         sigma: f32,
         high_precision: bool,
+        image_ysize: u64,
         segments_by_y: &mut Vec<(u64, usize)>,
-    ) {
+    ) -> Result<()> {
         if sigma.is_infinite()
             || sigma == 0.0
             || (1.0 / sigma).is_infinite()
             || intensity.is_infinite()
         {
-            return;
+            return Ok(());
         }
         let distance_exp: f32 = if high_precision { 5.0 } else { 3.0 };
         let max_color = [0.01, color[0], color[1], color[2]]
@@ -769,14 +770,19 @@ impl Splines {
             sigma_over_4_times_intensity: 0.25 * sigma * intensity,
             maximum_distance: max_distance,
         };
-        let y0 = (center.y - max_distance).round() as i64;
-        let y1 = (center.y + max_distance).round() as i64 + 1;
-        for y in 0.max(y0)..y1 {
-            segments_by_y.push((y as u64, self.segments.len()));
+        let y0 = ((center.y - max_distance).round() as i64).max(0);
+        let y1 = ((center.y + max_distance).round() as i64 + 1).min(image_ysize as i64);
+        if y0 < y1 {
+            segments_by_y.try_reserve((y1 - y0) as usize)?;
+            for y in y0..y1 {
+                segments_by_y.push((y as u64, self.segments.len()));
+            }
         }
         self.segments.push(segment);
+        Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_segments_from_points(
         &mut self,
         spline: &Spline,
@@ -784,8 +790,9 @@ impl Splines {
         length: f32,
         desired_distance: f32,
         high_precision: bool,
+        image_ysize: u64,
         segments_by_y: &mut Vec<(u64, usize)>,
-    ) {
+    ) -> Result<()> {
         let inv_length = 1.0 / length;
         for (point_index, (point, multiplier)) in points_to_draw.iter().enumerate() {
             let progress = (point_index as f32 * desired_distance * inv_length).min(1.0);
@@ -807,9 +814,11 @@ impl Splines {
                 color,
                 sigma,
                 high_precision,
+                image_ysize,
                 segments_by_y,
-            );
+            )?;
         }
+        Ok(())
     }
 
     pub fn initialize_draw_cache(
@@ -893,8 +902,9 @@ impl Splines {
                 length,
                 desired_distance,
                 high_precision,
+                image_ysize,
                 &mut segments_by_y,
-            );
+            )?;
         }
 
         // TODO(from libjxl): Consider linear sorting here.
@@ -1854,8 +1864,9 @@ mod test_splines {
             [0.5, 0.6, 0.7],
             0.8,
             true,
+            100,
             &mut segments_by_y,
-        );
+        )?;
         // Golden numbers come from libjxl.
         let want_segment = SplineSegment {
             center_x: 10.0,
@@ -1916,8 +1927,9 @@ mod test_splines {
             SQRT_2 + 1.0,
             DESIRED_RENDERING_DISTANCE,
             true,
+            200,
             &mut segments_by_y,
-        );
+        )?;
         // Golden numbers come from libjxl.
         let want_segments = [
             SplineSegment {
