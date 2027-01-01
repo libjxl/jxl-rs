@@ -8,7 +8,7 @@ use std::io::IoSliceMut;
 
 use crate::api::box_parser::CodestreamInput;
 use crate::api::codestream_parser::{
-    CodestreamParser, ProcessMode, check_size_limit, validate_output_buffers,
+    CodestreamParser, FrameDecodeContext, ProcessMode, check_size_limit, validate_output_buffers,
 };
 use crate::api::{
     JxlColorProfile, JxlDecoderOptions, JxlOutputBuffer, JxlParallelRunner, JxlPixelFormat,
@@ -21,7 +21,7 @@ use crate::headers::FileHeader;
 use crate::headers::encodings::UnconditionalCoder;
 use crate::headers::frame_header::{Encoding, FrameHeader, FrameType};
 use crate::headers::toc::{IncrementalTocReader, Toc};
-use crate::image::{BufferRecycler, Rect};
+use crate::image::BufferRecycler;
 use crate::util::NewWithCapacity;
 use crate::util::sync::Arc;
 
@@ -246,18 +246,7 @@ impl FrameInfo {
         };
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn create_frame(
-        &mut self,
-        toc: Toc,
-        file_header: &FileHeader,
-        decode_options: &JxlDecoderOptions,
-        pixel_format: &JxlPixelFormat,
-        output_profile: &JxlColorProfile,
-        level5_limits: bool,
-        downsampling_shift: u8,
-        output_viewport: Rect,
-    ) -> Result<&mut Frame> {
+    fn create_frame(&mut self, toc: Toc, ctx: &FrameDecodeContext<'_>) -> Result<&mut Frame> {
         self.prepare_for_frame(&toc);
 
         // If we have a previous frame, compute the decoder state from there.
@@ -272,14 +261,14 @@ impl FrameInfo {
             .transpose()?
             .unwrap_or_else(|| {
                 DecoderState::new(
-                    file_header.clone(),
-                    decode_options,
-                    level5_limits,
-                    downsampling_shift,
-                    output_viewport,
+                    ctx.file_header.clone(),
+                    ctx.decode_options,
+                    ctx.level5_limits,
+                    ctx.downsampling_shift,
+                    ctx.output_viewport,
                 )
             });
-        decoder_state.level5_limits = level5_limits;
+        decoder_state.level5_limits = ctx.level5_limits;
         decoder_state.keep_slots(std::mem::replace(&mut self.keep_slots, [true; 8]));
         let mut frame = Frame::from_header_and_toc(
             self.frame_header.take().unwrap(),
@@ -296,23 +285,16 @@ impl FrameInfo {
 
         self.section_state =
             SectionState::new(frame.header().num_lf_groups(), frame.header().num_groups());
-        frame.prepare_render_pipeline(pixel_format, output_profile)?;
+        frame.prepare_render_pipeline(ctx.pixel_format, ctx.output_profile)?;
         Ok(self.frame.insert(frame))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn make_frame(
         &mut self,
         cbuf: &mut SmallBuffer,
         toc: Toc,
-        file_header: &FileHeader,
-        decode_options: &JxlDecoderOptions,
-        pixel_format: &JxlPixelFormat,
-        output_profile: &JxlColorProfile,
+        ctx: &FrameDecodeContext<'_>,
         process_mode: ProcessMode,
-        level5_limits: bool,
-        downsampling_shift: u8,
-        output_viewport: Rect,
     ) -> Result<()> {
         if matches!(process_mode, ProcessMode::Skip(_)) {
             self.prepare_for_frame(&toc);
@@ -322,16 +304,7 @@ impl FrameInfo {
             return Ok(());
         }
 
-        let frame = self.create_frame(
-            toc,
-            file_header,
-            decode_options,
-            pixel_format,
-            output_profile,
-            level5_limits,
-            downsampling_shift,
-            output_viewport,
-        )?;
+        let frame = self.create_frame(toc, ctx)?;
 
         let mut sections: Vec<_> = frame
             .toc()

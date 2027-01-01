@@ -14,11 +14,22 @@ use crate::api::{
     VisibleFrameSeekTarget,
 };
 use crate::error::{Error, Result};
+use crate::headers::FileHeader;
 use crate::image::Rect;
 
 mod frame_info;
 mod frame_scan_info;
 mod image_info;
+
+pub(super) struct FrameDecodeContext<'a> {
+    pub file_header: &'a FileHeader,
+    pub decode_options: &'a JxlDecoderOptions,
+    pub pixel_format: &'a JxlPixelFormat,
+    pub output_profile: &'a JxlColorProfile,
+    pub level5_limits: bool,
+    pub downsampling_shift: u8,
+    pub output_viewport: Rect,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProcessMode {
@@ -467,18 +478,17 @@ impl CodestreamParser {
                     } else {
                         self.output_viewport()
                     };
-                    self.frame_info.make_frame(
-                        &mut self.local_buffer,
-                        toc,
-                        self.image_info.file_header(),
+                    let ctx = FrameDecodeContext {
+                        file_header,
                         decode_options,
-                        self.pixel_format.as_ref().unwrap(),
-                        self.output_color_profile.as_ref().unwrap(),
-                        process_mode,
+                        pixel_format: self.pixel_format.as_ref().unwrap(),
+                        output_profile: self.output_color_profile.as_ref().unwrap(),
                         level5_limits,
                         downsampling_shift,
                         output_viewport,
-                    )?;
+                    };
+                    self.frame_info
+                        .make_frame(&mut self.local_buffer, toc, &ctx, process_mode)?;
 
                     if !matches!(process_mode, ProcessMode::Skip(..)) {
                         self.frame_info.dequeue_ready_sections();
