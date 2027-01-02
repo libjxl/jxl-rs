@@ -398,9 +398,10 @@ pub fn make_grids(
             | TransformStep::VSqueeze {
                 buf_in, buf_out, ..
             } => {
-                let mut grid_kind = buffer_info[buf_in[0]]
-                    .grid_kind
-                    .max(buffer_info[buf_in[1]].grid_kind);
+                let mut grid_kind = buffer_info[buf_in[0]].grid_kind;
+                if !buffer_info[buf_in[1]].info.is_empty() {
+                    grid_kind = grid_kind.max(buffer_info[buf_in[1]].grid_kind);
+                }
                 if grid_kind == ModularGridKind::None
                     && !buffer_info[*buf_out]
                         .info
@@ -653,8 +654,11 @@ pub fn make_grids(
                 let out_shape = buffer_info[*buf_out].grid_shape;
                 for (x, y) in get_grid_indices(out_shape) {
                     let ts = add_transform_step(&transform, (x, y), &mut grid_transform_steps);
-                    // Average and residuals from the same position
-                    for bin in buf_in {
+                    // Average and (if non-empty) residual from the same position
+                    for (idx, bin) in buf_in.iter().enumerate() {
+                        if idx == 1 && buffer_info[*bin].info.is_empty() {
+                            continue;
+                        }
                         add_grid_use(
                             ts,
                             *bin,

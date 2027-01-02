@@ -567,6 +567,11 @@ declare_test_file!(squeeze_1px_tiles_tall, "squeeze_1px_tiles_tall.jxl");
 declare_test_file!(squeeze_alpha, "squeeze_alpha.jxl");
 declare_test_file!(squeeze_edge, "squeeze_edge.jxl");
 declare_test_file!(squeeze_empty_residual, "squeeze_empty_residual.jxl");
+// Handcrafted: the average is coded in LfGlobal, with an empty residual after a larger channel.
+declare_test_file!(
+    squeeze_empty_residual_tiles,
+    "squeeze_empty_residual_tiles.jxl"
+);
 declare_test_file!(
     squeeze_partial_last_group,
     "squeeze_2049x257_corner_patch.jxl"
