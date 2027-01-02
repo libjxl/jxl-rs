@@ -591,7 +591,7 @@ impl Frame {
         self.reference_frame_data = reference_frame_data;
         self.lf_frame_data = lf_frame_data;
 
-        if self.header.frame_type == FrameType::LFFrame && self.header.lf_level == 1 {
+        if self.header.frame_type == FrameType::LFFrame && self.header.lf_level != 0 {
             let (gsx, gsy) = self.header.size_groups();
             let group_dim = self.header.group_dim();
             for r in &regions {
