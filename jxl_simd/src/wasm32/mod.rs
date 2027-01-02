@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 #[cfg(feature = "simd128")]
+mod mem;
+#[cfg(feature = "simd128")]
 pub(super) mod simd128;
 
 #[macro_export]

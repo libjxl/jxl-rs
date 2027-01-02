@@ -13,6 +13,11 @@ use super::super::{
     AvxDescriptor, F32SimdVec, I16SimdVec, I32SimdVec, SimdDescriptor, SimdMask, SimdMask16,
     U8SimdVec, U16SimdVec,
 };
+use super::mem::{
+    _mm_storeu_si128, _mm256_loadu_ps, _mm256_loadu_si256, _mm256_storeu_si256, _mm512_loadu_ps,
+    _mm512_loadu_si512, _mm512_storeu_ps, _mm512_storeu_si512,
+};
+use crate::mem::{chunks, chunks_mut};
 use crate::{
     Sse42Descriptor, U32SimdVec, U64SimdVec, impl_f32_array_interface, impl_i16_array_interface,
 };
@@ -122,18 +127,16 @@ impl F32SimdVec for F32VecAvx512 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[f32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm512_loadu_ps(mem.as_ptr()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        Self(unsafe { _mm512_loadu_ps(mem) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [f32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm512_storeu_ps(mem.as_mut_ptr(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx512f is available from the safety invariant on `self.1`.
+        unsafe { _mm512_storeu_ps(mem, self.0) }
     }
 
     #[inline(always)]
@@ -141,7 +144,6 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn store_interleaved_2_impl(a: __m512, b: __m512, dest: &mut [f32]) {
-            assert!(dest.len() >= 2 * F32VecAvx512::LEN);
             // a = [a0..a15], b = [b0..b15]
             // Output: [a0, b0, a1, b1, ..., a15, b15]
             // unpacklo within each 128-bit lane: lane0=[a0,b0,a1,b1], lane1=[a4,b4,a5,b5], etc.
@@ -159,12 +161,9 @@ impl F32SimdVec for F32VecAvx512 {
             let out0 = _mm512_permutex2var_ps(lo, idx_lo, hi);
             let out1 = _mm512_permutex2var_ps(lo, idx_hi, hi);
 
-            // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm512_storeu_ps supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm512_storeu_ps(dest_ptr, out0);
-                _mm512_storeu_ps(dest_ptr.add(16), out1);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm512_storeu_ps(d0, out0);
+            _mm512_storeu_ps(d1, out1);
         }
 
         // SAFETY: avx512f is available from the safety invariant on the descriptor.
@@ -176,8 +175,6 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn store_interleaved_3_impl(a: __m512, b: __m512, c: __m512, dest: &mut [f32]) {
-            assert!(dest.len() >= 3 * F32VecAvx512::LEN);
-
             let idx_ab0 = _mm512_setr_epi32(0, 16, 0, 1, 17, 0, 2, 18, 0, 3, 19, 0, 4, 20, 0, 5);
             let idx_c0 = _mm512_setr_epi32(0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0);
 
@@ -197,13 +194,10 @@ impl F32SimdVec for F32VecAvx512 {
             let out2 = _mm512_permutex2var_ps(a, idx_ab2, b);
             let out2 = _mm512_mask_permutexvar_ps(out2, 0b1001001001001001, idx_c2, c);
 
-            // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm512_storeu_ps supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm512_storeu_ps(dest_ptr, out0);
-                _mm512_storeu_ps(dest_ptr.add(16), out1);
-                _mm512_storeu_ps(dest_ptr.add(32), out2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm512_storeu_ps(d0, out0);
+            _mm512_storeu_ps(d1, out1);
+            _mm512_storeu_ps(d2, out2);
         }
 
         // SAFETY: avx512f is available from the safety invariant on the descriptor.
@@ -215,7 +209,6 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn store_interleaved_4_impl(a: __m512, b: __m512, c: __m512, d: __m512, dest: &mut [f32]) {
-            assert!(dest.len() >= 4 * F32VecAvx512::LEN);
             // a = [a0..a15], b = [b0..b15], c = [c0..c15], d = [d0..d15]
             // Output: [a0,b0,c0,d0, a1,b1,c1,d1, ..., a15,b15,c15,d15]
 
@@ -284,14 +277,11 @@ impl F32SimdVec for F32VecAvx512 {
             let out1 = _mm512_permutex2var_ps(pair01_13, idx_0, pair23_13);
             let out3 = _mm512_permutex2var_ps(pair01_13, idx_1, pair23_13);
 
-            // SAFETY: `dest` has enough space and writing to `f32` through `*mut f32` is valid. _mm512_storeu_ps supports unaligned stores.
-            unsafe {
-                let dest_ptr = dest.as_mut_ptr();
-                _mm512_storeu_ps(dest_ptr, out0);
-                _mm512_storeu_ps(dest_ptr.add(16), out1);
-                _mm512_storeu_ps(dest_ptr.add(32), out2);
-                _mm512_storeu_ps(dest_ptr.add(48), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm512_storeu_ps(d0, out0);
+            _mm512_storeu_ps(d1, out1);
+            _mm512_storeu_ps(d2, out2);
+            _mm512_storeu_ps(d3, out3);
         }
 
         // SAFETY: avx512f is available from the safety invariant on the descriptor.
@@ -323,7 +313,6 @@ impl F32SimdVec for F32VecAvx512 {
             h: __m512,
             dest: &mut [f32],
         ) {
-            assert!(dest.len() >= 8 * F32VecAvx512::LEN);
             // a..h each have 16 elements. Output is 128 elements interleaved:
             // [a0,b0,c0,d0,e0,f0,g0,h0, a1,b1,c1,d1,e1,f1,g1,h1, ..., a15,b15,...,h15]
             // Each output vector is 16 floats = 2 groups of 8.
@@ -421,18 +410,15 @@ impl F32SimdVec for F32VecAvx512 {
             let out6 = _mm512_permutex2var_ps(full_0_13, idx_hi, full_1_13);
             let out7 = _mm512_permutex2var_ps(full_2_13, idx_hi, full_3_13);
 
-            // SAFETY: we just checked that dest has enough space. _mm512_storeu_ps supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr();
-                _mm512_storeu_ps(ptr, out0);
-                _mm512_storeu_ps(ptr.add(16), out1);
-                _mm512_storeu_ps(ptr.add(32), out2);
-                _mm512_storeu_ps(ptr.add(48), out3);
-                _mm512_storeu_ps(ptr.add(64), out4);
-                _mm512_storeu_ps(ptr.add(80), out5);
-                _mm512_storeu_ps(ptr.add(96), out6);
-                _mm512_storeu_ps(ptr.add(112), out7);
-            }
+            let [d0, d1, d2, d3, d4, d5, d6, d7] = chunks_mut(dest);
+            _mm512_storeu_ps(d0, out0);
+            _mm512_storeu_ps(d1, out1);
+            _mm512_storeu_ps(d2, out2);
+            _mm512_storeu_ps(d3, out3);
+            _mm512_storeu_ps(d4, out4);
+            _mm512_storeu_ps(d5, out5);
+            _mm512_storeu_ps(d6, out6);
+            _mm512_storeu_ps(d7, out7);
         }
 
         // SAFETY: avx512f is available from the safety invariant on the descriptor.
@@ -444,16 +430,11 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn load_deinterleaved_2_impl(src: &[f32]) -> (__m512, __m512) {
-            assert!(src.len() >= 2 * F32VecAvx512::LEN);
             // Input: [a0,b0,a1,b1,...,a15,b15]
             // Output: a = [a0..a15], b = [b0..b15]
-            // SAFETY: we just checked that src has enough space. _mm512_loadu_ps supports unaligned loads.
-            let (in0, in1) = unsafe {
-                (
-                    _mm512_loadu_ps(src.as_ptr()),
-                    _mm512_loadu_ps(src.as_ptr().add(16)),
-                )
-            };
+            let [s0, s1] = chunks(src);
+            let in0 = _mm512_loadu_ps(s0);
+            let in1 = _mm512_loadu_ps(s1);
 
             // Use permutex2var to gather even/odd indices
             let idx_a =
@@ -477,21 +458,16 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn load_deinterleaved_3_impl(src: &[f32]) -> (__m512, __m512, __m512) {
-            assert!(src.len() >= 3 * F32VecAvx512::LEN);
             // Input layout (48 floats in 3x16-float vectors):
             // in0: [a0,b0,c0,a1,b1,c1,a2,b2,c2,a3,b3,c3,a4,b4,c4,a5]
             // in1: [b5,c5,a6,b6,c6,a7,b7,c7,a8,b8,c8,a9,b9,c9,a10,b10]
             // in2: [c10,a11,b11,c11,a12,b12,c12,a13,b13,c13,a14,b14,c14,a15,b15,c15]
             // Output: a = [a0..a15], b = [b0..b15], c = [c0..c15]
 
-            // SAFETY: we just checked that src has enough space. _mm512_loadu_ps supports unaligned loads.
-            let (in0, in1, in2) = unsafe {
-                (
-                    _mm512_loadu_ps(src.as_ptr()),
-                    _mm512_loadu_ps(src.as_ptr().add(16)),
-                    _mm512_loadu_ps(src.as_ptr().add(32)),
-                )
-            };
+            let [s0, s1, s2] = chunks(src);
+            let in0 = _mm512_loadu_ps(s0);
+            let in1 = _mm512_loadu_ps(s1);
+            let in2 = _mm512_loadu_ps(s2);
 
             // Use permutex2var to gather elements from pairs of vectors, then blend.
             // For 'a': positions 0,3,6,9,12,15 from in0; 2,5,8,11,14 from in1; 1,4,7,10,13 from in2
@@ -534,18 +510,13 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn load_deinterleaved_4_impl(src: &[f32]) -> (__m512, __m512, __m512, __m512) {
-            assert!(src.len() >= 4 * F32VecAvx512::LEN);
             // Input: [a0,b0,c0,d0,a1,b1,c1,d1,...] (64 floats)
             // Output: a = [a0..a15], b = [b0..b15], c = [c0..c15], d = [d0..d15]
-            // SAFETY: we just checked that src has enough space. _mm512_loadu_ps supports unaligned loads.
-            let (in0, in1, in2, in3) = unsafe {
-                (
-                    _mm512_loadu_ps(src.as_ptr()),
-                    _mm512_loadu_ps(src.as_ptr().add(16)),
-                    _mm512_loadu_ps(src.as_ptr().add(32)),
-                    _mm512_loadu_ps(src.as_ptr().add(48)),
-                )
-            };
+            let [s0, s1, s2, s3] = chunks(src);
+            let in0 = _mm512_loadu_ps(s0);
+            let in1 = _mm512_loadu_ps(s1);
+            let in2 = _mm512_loadu_ps(s2);
+            let in3 = _mm512_loadu_ps(s3);
 
             // Use permutex2var to gather every 4th element
             let idx_a = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28);
@@ -658,9 +629,7 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn prepare_impl(table: &[f32; 8]) -> __m512 {
-            // SAFETY: avx512f is available from target_feature, and we load 8 elements,
-            // exactly as many as are present in `table`.
-            let table_256 = unsafe { _mm256_loadu_ps(table.as_ptr()) };
+            let table_256 = _mm256_loadu_ps(table);
             // Zero-extend to 512-bit; vpermutexvar with indices 0-7 only reads first 256 bits
             _mm512_zextps256_ps512(table_256)
         }
@@ -683,7 +652,6 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f", enable = "avx512bw")]
         #[inline]
         fn round_store_u8_impl(v: __m512, dest: &mut [u8]) {
-            assert!(dest.len() >= F32VecAvx512::LEN);
             // Convert to i32 with explicit round-to-nearest-even and clamp negatives to 0
             // before unsigned saturating narrow.
             let i32s = _mm512_max_epi32(
@@ -693,10 +661,8 @@ impl F32SimdVec for F32VecAvx512 {
             // Use pmovusdb: saturating conversion from 32-bit to 8-bit unsigned
             let u8s = _mm512_cvtusepi32_epi8(i32s);
             // Store 16 bytes
-            // SAFETY: we checked dest has enough space
-            unsafe {
-                _mm_storeu_si128(dest.as_mut_ptr().cast(), u8s);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm_storeu_si128(dest, u8s);
         }
         // SAFETY: avx512f and avx512bw are available from the safety invariant on the descriptor.
         unsafe { round_store_u8_impl(self.0, dest) }
@@ -707,7 +673,6 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f", enable = "avx512bw")]
         #[inline]
         fn round_store_u16_impl(v: __m512, dest: &mut [u16]) {
-            assert!(dest.len() >= F32VecAvx512::LEN);
             // Convert to i32 with explicit round-to-nearest-even and clamp negatives to 0
             // before unsigned saturating narrow.
             let i32s = _mm512_max_epi32(
@@ -717,10 +682,8 @@ impl F32SimdVec for F32VecAvx512 {
             // Use pmovusdw: saturating conversion from 32-bit to 16-bit unsigned
             let u16s = _mm512_cvtusepi32_epi16(i32s);
             // Store 16 u16s (32 bytes)
-            // SAFETY: we checked dest has enough space
-            unsafe {
-                _mm256_storeu_si256(dest.as_mut_ptr().cast(), u16s);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm256_storeu_si256(dest, u16s);
         }
         // SAFETY: avx512f and avx512bw are available from the safety invariant on the descriptor.
         unsafe { round_store_u16_impl(self.0, dest) }
@@ -734,9 +697,8 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn load_f16_impl(d: Avx512Descriptor, mem: &[u16]) -> F32VecAvx512 {
-            assert!(mem.len() >= F32VecAvx512::LEN);
-            // SAFETY: mem.len() >= 16 is checked above.
-            let bits = unsafe { _mm256_loadu_si256(mem.as_ptr().cast()) };
+            let [mem] = chunks(mem);
+            let bits = _mm256_loadu_si256(mem);
             F32VecAvx512(_mm512_cvtph_ps(bits), d)
         }
         // SAFETY: avx512f is available from the safety invariant on the descriptor
@@ -749,10 +711,9 @@ impl F32SimdVec for F32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn store_f16_bits_impl(v: __m512, dest: &mut [u16]) {
-            assert!(dest.len() >= F32VecAvx512::LEN);
             let bits = _mm512_cvtps_ph::<{ _MM_FROUND_TO_NEAREST_INT }>(v);
-            // SAFETY: dest.len() >= 16 is checked above.
-            unsafe { _mm256_storeu_si256(dest.as_mut_ptr().cast(), bits) };
+            let [dest] = chunks_mut(dest);
+            _mm256_storeu_si256(dest, bits);
         }
         // SAFETY: avx512f is available from the safety invariant on the descriptor
         unsafe { store_f16_bits_impl(self.0, dest) }
@@ -982,40 +943,30 @@ impl I32SimdVec for I32VecAvx512 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i32]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm512_loadu_si512(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        Self(unsafe { _mm512_loadu_si512(mem) }, d)
     }
 
     #[inline(always)]
     fn load_from_i16(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`.
-        Self(
-            unsafe { _mm512_cvtepi16_epi32(_mm256_loadu_si256(mem.as_ptr().cast())) },
-            d,
-        )
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        Self(unsafe { _mm512_cvtepi16_epi32(_mm256_loadu_si256(mem)) }, d)
     }
 
     #[inline(always)]
     fn load_from_u16(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`.
-        Self(
-            unsafe { _mm512_cvtepu16_epi32(_mm256_loadu_si256(mem.as_ptr().cast())) },
-            d,
-        )
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        Self(unsafe { _mm512_cvtepu16_epi32(_mm256_loadu_si256(mem)) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i32]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm512_storeu_si512(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx512f is available from the safety invariant on `self.1`.
+        unsafe { _mm512_storeu_si512(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1081,10 +1032,9 @@ impl I32SimdVec for I32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn store_u16_impl(v: __m512i, dest: &mut [u16]) {
-            assert!(dest.len() >= I32VecAvx512::LEN);
             let tmp = _mm512_cvtepi32_epi16(v);
-            // SAFETY: We just checked `dst` has enough space.
-            unsafe { _mm256_storeu_si256(dest.as_mut_ptr().cast(), tmp) };
+            let [dest] = chunks_mut(dest);
+            _mm256_storeu_si256(dest, tmp);
         }
         // SAFETY: avx512f is available from the safety invariant on the descriptor.
         unsafe { store_u16_impl(self.0, dest) }
@@ -1095,12 +1045,9 @@ impl I32SimdVec for I32VecAvx512 {
         #[target_feature(enable = "avx512f")]
         #[inline]
         fn store_u8_impl(v: __m512i, dest: &mut [u8]) {
-            assert!(dest.len() >= I32VecAvx512::LEN);
             let tmp_vec = _mm512_cvtepi32_epi8(v);
-            // SAFETY: We just checked `dst` has enough space.
-            unsafe {
-                _mm_storeu_si128(dest.as_mut_ptr().cast(), tmp_vec);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm_storeu_si128(dest, tmp_vec);
         }
         // SAFETY: avx512f is available from the safety invariant on the descriptor.
         unsafe { store_u8_impl(self.0, dest) }
@@ -1229,18 +1176,16 @@ impl I16SimdVec for I16VecAvx512 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[i16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`.
-        Self(unsafe { _mm512_loadu_si512(mem.as_ptr().cast()) }, d)
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        Self(unsafe { _mm512_loadu_si512(mem) }, d)
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [i16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `self.1`.
-        unsafe { _mm512_storeu_si512(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx512f is available from the safety invariant on `self.1`.
+        unsafe { _mm512_storeu_si512(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1442,12 +1387,9 @@ impl I16SimdVec for I16VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn store_u8_impl(v: __m512i, dest: &mut [u8]) {
-            assert!(dest.len() >= I16VecAvx512::LEN);
             let tmp_vec = _mm512_cvtepi16_epi8(v);
-            // SAFETY: dest has at least 32 bytes (asserted above).
-            unsafe {
-                _mm256_storeu_si256(dest.as_mut_ptr().cast(), tmp_vec);
-            }
+            let [dest] = chunks_mut(dest);
+            _mm256_storeu_si256(dest, tmp_vec);
         }
         // SAFETY: avx512f and avx512bw are available from the safety invariant on the descriptor.
         unsafe { store_u8_impl(self.0, dest) }
@@ -1577,18 +1519,16 @@ impl U64SimdVec for U64VecAvx512 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u64]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`. _mm512_loadu_si512 supports unaligned loads.
-        unsafe { Self(_mm512_loadu_si512(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        unsafe { Self(_mm512_loadu_si512(mem), d) }
     }
 
     #[inline(always)]
     fn store(&self, mem: &mut [u64]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `self.1`. _mm512_storeu_si512 supports unaligned stores.
-        unsafe { _mm512_storeu_si512(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx512f is available from the safety invariant on `self.1`.
+        unsafe { _mm512_storeu_si512(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1671,10 +1611,9 @@ impl U8SimdVec for U8VecAvx512 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u8]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`. _mm512_loadu_si512 supports unaligned loads.
-        unsafe { Self(_mm512_loadu_si512(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        unsafe { Self(_mm512_loadu_si512(mem), d) }
     }
 
     #[inline(always)]
@@ -1685,10 +1624,9 @@ impl U8SimdVec for U8VecAvx512 {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u8]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`. _mm512_storeu_si512 supports unaligned stores.
-        unsafe { _mm512_storeu_si512(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx512f is available from the safety invariant on `self.1`.
+        unsafe { _mm512_storeu_si512(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1696,7 +1634,6 @@ impl U8SimdVec for U8VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn impl_u8_2(a: __m512i, b: __m512i, dest: &mut [u8]) {
-            assert!(dest.len() >= 2 * U8VecAvx512::LEN);
             let lo = _mm512_unpacklo_epi8(a, b);
             let hi = _mm512_unpackhi_epi8(a, b);
             let idx0 = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
@@ -1704,12 +1641,9 @@ impl U8SimdVec for U8VecAvx512 {
             let out0 = _mm512_permutex2var_epi64(lo, idx0, hi);
             let out1 = _mm512_permutex2var_epi64(lo, idx1, hi);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m512i` is valid. _mm512_storeu_si512 supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m512i>();
-                _mm512_storeu_si512(ptr, out0);
-                _mm512_storeu_si512(ptr.add(1), out1);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm512_storeu_si512(d0, out0);
+            _mm512_storeu_si512(d1, out1);
         }
         // SAFETY: We know avx512f and avx512bw are available from the safety invariant on `d`.
         unsafe { impl_u8_2(a.0, b.0, dest) }
@@ -1720,8 +1654,6 @@ impl U8SimdVec for U8VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn impl_u8_3(a: __m512i, b: __m512i, c: __m512i, dest: &mut [u8]) {
-            assert!(dest.len() >= 3 * U8VecAvx512::LEN);
-
             let mask_a0 = _mm512_broadcast_i32x4(_mm_setr_epi8(
                 0, -1, -1, 1, -1, -1, 2, -1, -1, 3, -1, -1, 4, -1, -1, 5,
             ));
@@ -1786,13 +1718,10 @@ impl U8SimdVec for U8VecAvx512 {
             let idx_f2 = _mm512_setr_epi64(0, 1, 2, 3, 14, 15, 4, 5);
             let final2 = _mm512_permutex2var_epi64(part_a2, idx_f2, res1);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m512i` is valid. _mm512_storeu_si512 supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m512i>();
-                _mm512_storeu_si512(ptr, final0);
-                _mm512_storeu_si512(ptr.add(1), final1);
-                _mm512_storeu_si512(ptr.add(2), final2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm512_storeu_si512(d0, final0);
+            _mm512_storeu_si512(d1, final1);
+            _mm512_storeu_si512(d2, final2);
         }
         // SAFETY: We know avx512f and avx512bw are available from the safety invariant on `d`.
         unsafe { impl_u8_3(a.0, b.0, c.0, dest) }
@@ -1803,7 +1732,6 @@ impl U8SimdVec for U8VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn impl_u8_4(a: __m512i, b: __m512i, c: __m512i, d: __m512i, dest: &mut [u8]) {
-            assert!(dest.len() >= 4 * U8VecAvx512::LEN);
             let ab_lo = _mm512_unpacklo_epi8(a, b);
             let ab_hi = _mm512_unpackhi_epi8(a, b);
             let cd_lo = _mm512_unpacklo_epi8(c, d);
@@ -1830,14 +1758,11 @@ impl U8SimdVec for U8VecAvx512 {
             let out2 = _mm512_permutex2var_epi64(pair01_13, idx_0, pair23_13);
             let out3 = _mm512_permutex2var_epi64(pair01_13, idx_1, pair23_13);
 
-            // SAFETY: `dest` has enough space and writing to `u8` through `*mut __m512i` is valid. _mm512_storeu_si512 supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m512i>();
-                _mm512_storeu_si512(ptr, out0);
-                _mm512_storeu_si512(ptr.add(1), out1);
-                _mm512_storeu_si512(ptr.add(2), out2);
-                _mm512_storeu_si512(ptr.add(3), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm512_storeu_si512(d0, out0);
+            _mm512_storeu_si512(d1, out1);
+            _mm512_storeu_si512(d2, out2);
+            _mm512_storeu_si512(d3, out3);
         }
         // SAFETY: We know avx512f and avx512bw are available from the safety invariant on `d`.
         unsafe { impl_u8_4(a.0, b.0, c.0, d.0, dest) }
@@ -1854,10 +1779,9 @@ impl U16SimdVec for U16VecAvx512 {
 
     #[inline(always)]
     fn load(d: Self::Descriptor, mem: &[u16]) -> Self {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`. _mm512_loadu_si512 supports unaligned loads.
-        unsafe { Self(_mm512_loadu_si512(mem.as_ptr().cast()), d) }
+        let [mem] = chunks(mem);
+        // SAFETY: avx512f is available from the safety invariant on `d`.
+        unsafe { Self(_mm512_loadu_si512(mem), d) }
     }
 
     #[inline(always)]
@@ -1868,10 +1792,9 @@ impl U16SimdVec for U16VecAvx512 {
 
     #[inline(always)]
     fn store(&self, mem: &mut [u16]) {
-        assert!(mem.len() >= Self::LEN);
-        // SAFETY: we just checked that `mem` has enough space. Moreover, we know avx512f is available
-        // from the safety invariant on `d`. _mm512_storeu_si512 supports unaligned stores.
-        unsafe { _mm512_storeu_si512(mem.as_mut_ptr().cast(), self.0) }
+        let [mem] = chunks_mut(mem);
+        // SAFETY: avx512f is available from the safety invariant on `self.1`.
+        unsafe { _mm512_storeu_si512(mem, self.0) }
     }
 
     #[inline(always)]
@@ -1879,7 +1802,6 @@ impl U16SimdVec for U16VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn impl_u16_2(a: __m512i, b: __m512i, dest: &mut [u16]) {
-            assert!(dest.len() >= 2 * U16VecAvx512::LEN);
             let lo = _mm512_unpacklo_epi16(a, b);
             let hi = _mm512_unpackhi_epi16(a, b);
             let idx0 = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
@@ -1887,12 +1809,9 @@ impl U16SimdVec for U16VecAvx512 {
             let out0 = _mm512_permutex2var_epi64(lo, idx0, hi);
             let out1 = _mm512_permutex2var_epi64(lo, idx1, hi);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m512i` is valid. _mm512_storeu_si512 supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m512i>();
-                _mm512_storeu_si512(ptr, out0);
-                _mm512_storeu_si512(ptr.add(1), out1);
-            }
+            let [d0, d1] = chunks_mut(dest);
+            _mm512_storeu_si512(d0, out0);
+            _mm512_storeu_si512(d1, out1);
         }
         // SAFETY: We know avx512f and avx512bw are available from the safety invariant on `d`.
         unsafe { impl_u16_2(a.0, b.0, dest) }
@@ -1903,8 +1822,6 @@ impl U16SimdVec for U16VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn impl_u16_3(a: __m512i, b: __m512i, c: __m512i, dest: &mut [u16]) {
-            assert!(dest.len() >= 3 * U16VecAvx512::LEN);
-
             let mask_a0 = _mm512_broadcast_i32x4(_mm_setr_epi8(
                 0, 1, -1, -1, -1, -1, 2, 3, -1, -1, -1, -1, 4, 5, -1, -1,
             ));
@@ -1972,13 +1889,10 @@ impl U16SimdVec for U16VecAvx512 {
             let idx_f2 = _mm512_setr_epi64(0, 1, 2, 3, 14, 15, 4, 5);
             let final2 = _mm512_permutex2var_epi64(part_a2, idx_f2, res1);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m512i` is valid. _mm512_storeu_si512 supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m512i>();
-                _mm512_storeu_si512(ptr, final0);
-                _mm512_storeu_si512(ptr.add(1), final1);
-                _mm512_storeu_si512(ptr.add(2), final2);
-            }
+            let [d0, d1, d2] = chunks_mut(dest);
+            _mm512_storeu_si512(d0, final0);
+            _mm512_storeu_si512(d1, final1);
+            _mm512_storeu_si512(d2, final2);
         }
         // SAFETY: We know avx512f and avx512bw are available from the safety invariant on `d`.
         unsafe { impl_u16_3(a.0, b.0, c.0, dest) }
@@ -1989,7 +1903,6 @@ impl U16SimdVec for U16VecAvx512 {
         #[target_feature(enable = "avx512f,avx512bw")]
         #[inline]
         fn impl_u16_4(a: __m512i, b: __m512i, c: __m512i, d: __m512i, dest: &mut [u16]) {
-            assert!(dest.len() >= 4 * U16VecAvx512::LEN);
             let ab_lo = _mm512_unpacklo_epi16(a, b);
             let ab_hi = _mm512_unpackhi_epi16(a, b);
             let cd_lo = _mm512_unpacklo_epi16(c, d);
@@ -2017,14 +1930,11 @@ impl U16SimdVec for U16VecAvx512 {
             let out2 = _mm512_permutex2var_epi64(pair01_13, idx_0, pair23_13);
             let out3 = _mm512_permutex2var_epi64(pair01_13, idx_1, pair23_13);
 
-            // SAFETY: `dest` has enough space and writing to `u16` through `*mut __m512i` is valid. _mm512_storeu_si512 supports unaligned stores.
-            unsafe {
-                let ptr = dest.as_mut_ptr().cast::<__m512i>();
-                _mm512_storeu_si512(ptr, out0);
-                _mm512_storeu_si512(ptr.add(1), out1);
-                _mm512_storeu_si512(ptr.add(2), out2);
-                _mm512_storeu_si512(ptr.add(3), out3);
-            }
+            let [d0, d1, d2, d3] = chunks_mut(dest);
+            _mm512_storeu_si512(d0, out0);
+            _mm512_storeu_si512(d1, out1);
+            _mm512_storeu_si512(d2, out2);
+            _mm512_storeu_si512(d3, out3);
         }
         // SAFETY: We know avx512f and avx512bw are available from the safety invariant on `d`.
         unsafe { impl_u16_4(a.0, b.0, c.0, d.0, dest) }
