@@ -28,8 +28,8 @@ use crate::features::spline::Splines;
 use crate::frame::block_context_map::{ZERO_DENSITY_CONTEXT_COUNT, ZERO_DENSITY_CONTEXT_LIMIT};
 use crate::frame::group::VarDctBuffers;
 use crate::frame::{
-    DataStatus, DecoderState, Frame, GroupStatus, HfGlobalState, HfMetadata, LfGlobalState,
-    PassState, coeff_order,
+    DataStatus, DecoderState, Frame, FrameCache, GroupStatus, HfGlobalState, HfMetadata,
+    LfGlobalState, PassState, coeff_order,
 };
 use crate::headers::CustomTransformData;
 use crate::headers::color_encoding::ColorSpace;
@@ -316,6 +316,7 @@ impl Frame {
             )),
             epf_sigma: Arc::new(SharedSnapshot::new(SigmaSource::default())),
             dirty_lf_groups: BTreeSet::new(),
+            cache: FrameCache::default(),
             buffer_recycler,
             lf_preview_dirty_groups: BTreeSet::new(),
         }))
@@ -459,6 +460,7 @@ impl Frame {
                 self.modular_color_channels(),
                 br,
                 self.buffer_recycler.clone(),
+                self.cache.clone(),
                 self.decoder_state.sample_limit,
                 self.decoder_state.modular_storage(),
                 self.decoder_state.level5_limits,
@@ -652,7 +654,7 @@ impl Frame {
                 vec![]
             } else {
                 (0..self.header.num_groups())
-                    .map(|_| Ok(Mutex::new(Vec::new())))
+                    .map(|_| Ok(Mutex::new(Default::default())))
                     .collect::<Result<_>>()?
             };
 
@@ -852,6 +854,7 @@ impl Frame {
                 &self.header,
                 lf_global,
                 hf_global,
+                self.cache.vardct_coeff_cache(),
                 hf_meta,
                 lf_image,
                 &self

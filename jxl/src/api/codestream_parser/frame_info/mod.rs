@@ -8,7 +8,7 @@ use std::io::IoSliceMut;
 
 use crate::api::box_parser::CodestreamInput;
 use crate::api::codestream_parser::{
-    CodestreamParser, ProcessMode, check_size_limit, validate_output_buffers,
+    CodestreamParser, FrameDecodeContext, ProcessMode, check_size_limit, validate_output_buffers,
 };
 use crate::api::{
     JxlColorProfile, JxlDecoderOptions, JxlOutputBuffer, JxlParallelRunner, JxlPixelFormat,
@@ -21,9 +21,13 @@ use crate::headers::FileHeader;
 use crate::headers::encodings::UnconditionalCoder;
 use crate::headers::frame_header::{Encoding, FrameHeader, FrameType};
 use crate::headers::toc::{IncrementalTocReader, Toc};
-use crate::image::{BufferRecycler, Rect};
+use crate::image::BufferRecycler;
 use crate::util::NewWithCapacity;
 use crate::util::sync::Arc;
+
+mod replay;
+
+use self::replay::ReplayCache;
 
 struct SectionBuffer {
     len: usize,
@@ -56,6 +60,8 @@ pub struct FrameInfo {
     frame_header: Option<FrameHeader>,
     toc_parser: Option<IncrementalTocReader>,
     frame: Option<Box<Frame>>,
+    // DecoderState extracted when dropping a completed frame early while keeping stored slots.
+    finalized_decoder_state: Option<Box<DecoderState>>,
     // Keeps track of whether pixels have been modified.
     pixels_dirty: bool,
     buffer_recycler: Arc<BufferRecycler>,
@@ -67,7 +73,7 @@ pub struct FrameInfo {
     section_state: SectionState,
 
     // Ready section buffers indexed by `Frame::get_section_idx`.
-    ready_sections: Vec<Option<Vec<u8>>>,
+    ready_sections: Vec<Option<Arc<Vec<u8>>>>,
     ready_lf_groups: Vec<usize>,
     // group indices that *might* have new renderable data.
     candidate_hf_sections: HashSet<usize>,
@@ -79,6 +85,8 @@ pub struct FrameInfo {
     keep_slots: [bool; 8],
     // Cumulative samples across consecutive non-visible frames since the last visible frame.
     nonvisible_samples: usize,
+    // Retained compressed sections and caches for repeated rendering / state rebuilds.
+    replay: Option<Box<ReplayCache>>,
 }
 
 impl FrameInfo {
@@ -87,6 +95,7 @@ impl FrameInfo {
             frame_header: None,
             toc_parser: None,
             frame: None,
+            finalized_decoder_state: None,
             sections: VecDeque::new(),
             section_size: 0,
             ready_section_data: 0,
@@ -99,7 +108,17 @@ impl FrameInfo {
             frame_counters: (0, 0),
             keep_slots: [true; 8],
             nonvisible_samples: 0,
+            replay: None,
         }
+    }
+
+    // This prevents allocating `FrameInfo` on the stack.
+    #[inline(never)]
+    fn with_buffer_recycler_boxed(buffer_recycler: Arc<BufferRecycler>) -> Box<Self> {
+        Box::new(Self {
+            buffer_recycler,
+            ..Self::new()
+        })
     }
 
     /// Prepares for a next frame preceded by `frame_counters`, keeping only the stored frames in
@@ -108,14 +127,18 @@ impl FrameInfo {
         self.clear();
         if keep_slots == [false; 8] {
             self.frame = None;
+            self.finalized_decoder_state = None;
             self.pixels_dirty = false;
         }
         self.frame_counters = frame_counters;
         self.keep_slots = keep_slots;
         self.nonvisible_samples = 0;
+        if let Some(replay) = &mut self.replay {
+            replay.reset(keep_slots);
+        }
     }
 
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.frame_header = None;
         self.toc_parser = None;
         self.section_size = 0;
@@ -133,6 +156,50 @@ impl FrameInfo {
         self.frame_header
             .as_ref()
             .or(self.frame.as_ref().map(|x| x.header()))
+    }
+
+    pub(super) fn finish_frame(
+        &mut self,
+        is_rerender_target: bool,
+        keep_state: bool,
+    ) -> Result<()> {
+        let cache = if is_rerender_target {
+            self.frame.as_deref_mut().unwrap().take_cache()
+        } else {
+            Default::default()
+        };
+        if is_rerender_target {
+            self.clear();
+            let frame = self.frame.take().unwrap();
+            if keep_state {
+                self.finalized_decoder_state = Some(frame.finalize()?);
+            }
+        } else if keep_state {
+            self.clear();
+        } else {
+            self.reset((0, 0), [false; 8]);
+        }
+        if (is_rerender_target || keep_state)
+            && let Some(replay) = &mut self.replay
+        {
+            replay.finish(is_rerender_target, keep_state, cache);
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_decoder_state_rebuild(&self, downsampling_shift: u8) -> bool {
+        let current_shift = self
+            .finalized_decoder_state
+            .as_ref()
+            .map(|s| s.output_downsampling_shift)
+            .or_else(|| self.frame.as_ref().map(|f| f.output_downsampling_shift()));
+        current_shift.is_some_and(|shift| shift != downsampling_shift as u32)
+    }
+
+    pub(super) fn clear_replay_target(&mut self) {
+        if let Some(replay) = &mut self.replay {
+            replay.clear_target();
+        }
     }
 
     pub(super) fn frame(&self) -> Option<&Frame> {
@@ -231,21 +298,7 @@ impl FrameInfo {
         Ok(self.toc_parser.take().unwrap().finalize())
     }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn make_frame(
-        &mut self,
-        cbuf: &mut SmallBuffer,
-        toc: Toc,
-        file_header: &FileHeader,
-        decode_options: &JxlDecoderOptions,
-        pixel_format: &JxlPixelFormat,
-        output_profile: &JxlColorProfile,
-        process_mode: ProcessMode,
-        level5_limits: bool,
-        downsampling_shift: u8,
-        output_viewport: Rect,
-    ) -> Result<()> {
+    fn prepare_for_frame(&mut self, toc: &Toc) {
         self.section_size = toc.entries.iter().map(|x| *x as u64).sum();
         self.ready_section_data = 0;
 
@@ -258,111 +311,144 @@ impl FrameInfo {
         } else {
             (self.frame_counters.0, self.frame_counters.1 + 1)
         };
-        if !matches!(process_mode, ProcessMode::Skip(_)) {
-            // If we have a previous frame, compute the decoder state from there.
-            // Otherwise, compute a new decoder state.
-            // We finalize the previous frame here to allow progressive rendering
-            // to work properly if a flush is requested while we parse a frame
-            // header.
-            let mut decoder_state = self
-                .frame
-                .take()
-                .map(|x| x.finalize())
-                .transpose()?
-                .unwrap_or_else(|| {
-                    DecoderState::new(
-                        file_header.clone(),
-                        decode_options,
-                        level5_limits,
-                        downsampling_shift,
-                        output_viewport,
-                    )
-                });
-            decoder_state.level5_limits = level5_limits;
-            decoder_state.keep_slots(std::mem::replace(&mut self.keep_slots, [true; 8]));
-            let mut frame = Frame::from_header_and_toc(
-                self.frame_header.take().unwrap(),
-                toc,
-                decoder_state,
-                self.frame_counters,
-                self.buffer_recycler.clone(),
-            )?;
+    }
 
-            let num_sections = frame.toc().entries.len();
-            let mut ready_sections = Vec::new_with_capacity(num_sections)?;
-            ready_sections.resize(num_sections, None);
-            self.ready_sections = ready_sections;
+    fn create_frame(&mut self, toc: Toc, ctx: &FrameDecodeContext<'_>) -> Result<&mut Frame> {
+        self.prepare_for_frame(&toc);
 
-            let mut sections: Vec<_> = frame
-                .toc()
-                .entries
-                .iter()
-                .map(|x| SectionBuffer {
-                    len: *x as usize,
-                    data: vec![],
-                    section: Section::LfGlobal, // will be fixed later
-                })
-                .collect();
+        // If we have a previous frame, compute the decoder state from there.
+        // Otherwise, compute a new decoder state.
+        // We finalize the previous frame here to allow progressive rendering
+        // to work properly if a flush is requested while we parse a frame
+        // header.
+        let mut decoder_state = self
+            .frame
+            .take()
+            .map(|x| x.finalize())
+            .transpose()?
+            .or_else(|| self.finalized_decoder_state.take())
+            .unwrap_or_else(|| {
+                DecoderState::new(
+                    ctx.file_header.clone(),
+                    ctx.decode_options,
+                    ctx.level5_limits,
+                    ctx.downsampling_shift,
+                    ctx.output_viewport,
+                )
+            });
+        decoder_state.level5_limits = ctx.level5_limits;
+        decoder_state.output_viewport = ctx.output_viewport;
+        debug_assert_eq!(
+            decoder_state.output_downsampling_shift,
+            ctx.downsampling_shift as u32
+        );
+        decoder_state.keep_slots(std::mem::replace(&mut self.keep_slots, [true; 8]));
+        let mut frame = Frame::from_header_and_toc(
+            self.frame_header.take().unwrap(),
+            toc,
+            decoder_state,
+            self.frame_counters,
+            self.buffer_recycler.clone(),
+        )?;
 
-            let order = if frame.toc().permuted {
-                frame.toc().permutation.0.clone()
-            } else {
-                (0..sections.len() as u32).collect()
-            };
+        let num_sections = frame.toc().entries.len();
+        let mut ready_sections = Vec::new_with_capacity(num_sections)?;
+        ready_sections.resize(num_sections, None);
+        self.ready_sections = ready_sections;
 
-            if sections.len() > 1 {
-                let base_sections = [Section::LfGlobal, Section::HfGlobal];
-                let lf_sections =
-                    (0..frame.header().num_lf_groups()).map(|x| Section::Lf { group: x });
-                let hf_sections = (0..frame.header().passes.num_passes).flat_map(|p| {
-                    (0..frame.header().num_groups()).map(move |g| Section::Hf {
-                        group: g,
-                        pass: p as usize,
-                    })
-                });
+        self.section_state =
+            SectionState::new(frame.header().num_lf_groups(), frame.header().num_groups());
+        frame.prepare_render_pipeline(ctx.pixel_format, ctx.output_profile)?;
+        Ok(self.frame.insert(frame))
+    }
 
-                for section in base_sections
-                    .into_iter()
-                    .chain(lf_sections)
-                    .chain(hf_sections)
-                {
-                    sections[order[frame.get_section_idx(section)] as usize].section = section;
-                }
-            }
-            self.sections = sections.into_iter().collect();
-
-            // Move data from the pre-section buffer into the sections.
-            // Only allocate as much of each section as the pre-section buffer
-            // can fill; the TOC-declared section length is untrusted and may
-            // be much larger than the actual input.
-            for buf in self.sections.iter_mut() {
-                if cbuf.is_empty() {
-                    break;
-                }
-                let target = buf.len.min(cbuf.len());
-                let mut data = Vec::new();
-                data.try_reserve_exact(target)?;
-                data.resize(target, 0);
-                buf.data = data;
-                let n = cbuf.take(&mut [IoSliceMut::new(&mut buf.data)]);
-                self.ready_section_data += n;
-            }
-
-            self.section_state =
-                SectionState::new(frame.header().num_lf_groups(), frame.header().num_groups());
-            frame.prepare_render_pipeline(pixel_format, output_profile)?;
-            self.frame = Some(frame);
-        } else {
+    pub(super) fn make_frame(
+        &mut self,
+        cbuf: &mut SmallBuffer,
+        toc: Toc,
+        ctx: &FrameDecodeContext<'_>,
+        process_mode: ProcessMode,
+        record_for_replay: bool,
+    ) -> Result<()> {
+        if matches!(process_mode, ProcessMode::Skip(_)) {
+            self.prepare_for_frame(&toc);
             let num = (cbuf.len() as u64).min(self.section_size) as usize;
             cbuf.consume(num);
             self.ready_section_data += num;
+            return Ok(());
         }
+
+        let frame_counters_before = self.frame_counters;
+        let frame = self.create_frame(toc, ctx)?;
+        if record_for_replay && process_mode == ProcessMode::Process {
+            frame.init_cache();
+        }
+
+        let mut sections: Vec<_> = frame
+            .toc()
+            .entries
+            .iter()
+            .map(|x| SectionBuffer {
+                len: *x as usize,
+                data: vec![],
+                section: Section::LfGlobal, // will be fixed later
+            })
+            .collect();
+
+        let order = if frame.toc().permuted {
+            frame.toc().permutation.0.clone()
+        } else {
+            (0..sections.len() as u32).collect()
+        };
+
+        if sections.len() > 1 {
+            let base_sections = [Section::LfGlobal, Section::HfGlobal];
+            let lf_sections = (0..frame.header().num_lf_groups()).map(|x| Section::Lf { group: x });
+            let hf_sections = (0..frame.header().passes.num_passes).flat_map(|p| {
+                (0..frame.header().num_groups()).map(move |g| Section::Hf {
+                    group: g,
+                    pass: p as usize,
+                })
+            });
+
+            for section in base_sections
+                .into_iter()
+                .chain(lf_sections)
+                .chain(hf_sections)
+            {
+                sections[order[frame.get_section_idx(section)] as usize].section = section;
+            }
+        }
+        self.sections = sections.into_iter().collect();
+
+        // Move data from the pre-section buffer into the sections.
+        // Only allocate as much of each section as the pre-section buffer
+        // can fill; the TOC-declared section length is untrusted and may
+        // be much larger than the actual input.
+        for buf in self.sections.iter_mut() {
+            if cbuf.is_empty() {
+                break;
+            }
+            let target = buf.len.min(cbuf.len());
+            let mut data = Vec::new();
+            data.try_reserve_exact(target)?;
+            data.resize(target, 0);
+            buf.data = data;
+            let n = cbuf.take(&mut [IoSliceMut::new(&mut buf.data)]);
+            self.ready_section_data += n;
+        }
+
+        if record_for_replay {
+            self.replay
+                .get_or_insert_with(Default::default)
+                .begin(self.frame.as_deref().unwrap(), frame_counters_before);
+        }
+        self.dequeue_ready_sections();
 
         Ok(())
     }
 
-    pub fn dequeue_ready_sections(&mut self) {
-        let frame = self.frame.as_ref().unwrap();
+    fn dequeue_ready_sections(&mut self) {
         // Dequeue ready sections.
         while self
             .sections
@@ -372,14 +458,23 @@ impl FrameInfo {
             let s = self.sections.pop_front().unwrap();
             self.ready_section_data -= s.len;
             self.section_size -= s.len as u64;
-            self.ready_sections[frame.get_section_idx(s.section)] = Some(s.data);
-            match s.section {
-                Section::Lf { group } => self.ready_lf_groups.push(group),
-                Section::Hf { group, .. } => {
-                    self.candidate_hf_sections.insert(group);
-                }
-                _ => {}
+            let data = match &mut self.replay {
+                Some(replay) => replay.record_section(s.section, s.data),
+                None => Arc::new(s.data),
+            };
+            self.insert_ready_section(s.section, data);
+        }
+    }
+
+    fn insert_ready_section(&mut self, section: Section, data: Arc<Vec<u8>>) {
+        let frame = self.frame.as_ref().unwrap();
+        self.ready_sections[frame.get_section_idx(section)] = Some(data);
+        match section {
+            Section::Lf { group } => self.ready_lf_groups.push(group),
+            Section::Hf { group, .. } => {
+                self.candidate_hf_sections.insert(group);
             }
+            _ => {}
         }
     }
 
@@ -404,7 +499,7 @@ impl FrameInfo {
         }
     }
 
-    pub fn fill_sections(
+    pub(super) fn fill_sections(
         &mut self,
         input: &mut CodestreamInput,
         buf: &mut SmallBuffer,
@@ -535,7 +630,7 @@ impl FrameInfo {
     // Ok(Some(len)) if we need `len` bytes to make progress
     // Err(_) if there was an error.
     #[inline(never)]
-    pub fn process_sections(
+    pub(super) fn process_sections(
         &mut self,
         borrowed: Option<&[u8]>,
         mut output_buffers: Option<&mut [JxlOutputBuffer<'_>]>,
@@ -554,6 +649,9 @@ impl FrameInfo {
                 for s in self.sections.drain(..) {
                     let (slice, rest) = raw.split_at(s.len);
                     raw = rest;
+                    if let Some(replay) = &mut self.replay {
+                        replay.record_borrowed_section(s.section, slice)?;
+                    }
                     borrowed_sections[frame.get_section_idx(s.section)] = Some(slice);
                     if let Section::Lf { group } = s.section {
                         self.ready_lf_groups.push(group);
@@ -570,12 +668,13 @@ impl FrameInfo {
             .map(|x| x.len - self.ready_section_data);
 
         fn get_section<'a>(
-            owned: &'a [Option<Vec<u8>>],
+            owned: &'a [Option<Arc<Vec<u8>>>],
             borrowed: &[Option<&'a [u8]>],
             idx: usize,
         ) -> Option<&'a [u8]> {
             owned[idx]
                 .as_deref()
+                .map(Vec::as_slice)
                 .or_else(|| borrowed.get(idx).copied().flatten())
         }
 

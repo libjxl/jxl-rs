@@ -26,11 +26,13 @@ use crate::headers::permutation::Permutation;
 use crate::headers::toc::Toc;
 use crate::image::{BufferRecycler, Image, Rect};
 use crate::render::buffer_splitter::{OutputChannelRef, OutputChannelSplitter};
+use crate::util::SharedSnapshot;
 use crate::util::sync::{Arc, Mutex};
 use crate::util::tracing_wrappers::*;
 
 mod adaptive_lf_smoothing;
 mod block_context_map;
+mod cache;
 mod coeff_order;
 pub mod color_correlation_map;
 pub mod decode;
@@ -41,6 +43,8 @@ mod quant_weights;
 pub mod quantizer;
 pub mod render;
 
+pub(crate) use cache::FrameCache;
+use group::GroupCoefficients;
 pub(crate) use group::VarDctBuffers;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -67,13 +71,11 @@ pub struct PassState {
     histograms: Histograms,
 }
 
-use crate::util::{CacheLine, SharedSnapshot};
-
 pub struct HfGlobalState {
     num_histograms: u32,
     passes: Vec<PassState>,
     dequant_matrices: DequantMatrices,
-    hf_coefficients: Vec<Mutex<Vec<CacheLine>>>,
+    hf_coefficients: Vec<Mutex<GroupCoefficients>>,
     use_i16: bool,
 }
 
@@ -374,6 +376,7 @@ pub struct Frame {
     // LF groups that received data and thus should trigger a modular
     // re-render of the corresponding groups.
     dirty_lf_groups: BTreeSet<usize>,
+    cache: FrameCache,
     buffer_recycler: Arc<BufferRecycler>,
     // LF groups that received data or have modified neighbors and need to be previewed.
     lf_preview_dirty_groups: BTreeSet<usize>,
@@ -387,6 +390,10 @@ impl Frame {
 
     pub fn header(&self) -> &FrameHeader {
         &self.header
+    }
+
+    pub(crate) fn output_downsampling_shift(&self) -> u32 {
+        self.decoder_state.output_downsampling_shift
     }
 
     pub fn progressive_status(&self) -> Option<JxlProgressiveStatus> {
