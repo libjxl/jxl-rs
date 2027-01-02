@@ -115,8 +115,13 @@ impl FullModularImage {
             _ => return None,
         };
         let out_kind = self.buffer_info[buf_out].grid_kind;
-        let res_grid = self.buffer_info[buf_in[1]].get_grid_idx(out_kind, chunk.grid_pos);
-        if self.buffer_info[buf_in[1]].buffer_grid[res_grid].data_status != DataStatus::Zero {
+        let is_zero_residual = |res: usize| {
+            let buf = &self.buffer_info[res];
+            buf.info.is_empty()
+                || buf.buffer_grid[buf.get_grid_idx(out_kind, chunk.grid_pos)].data_status
+                    == DataStatus::Zero
+        };
+        if !is_zero_residual(buf_in[1]) {
             return None;
         }
         let mut cur_buf = buf_in[0];
@@ -127,9 +132,7 @@ impl FullModularImage {
                 | TransformStep::VSqueeze { buf_in: [a, r], .. } => (a, r),
                 _ => break,
             };
-            let next_res_grid = self.buffer_info[next_res].get_grid_idx(out_kind, chunk.grid_pos);
-            if self.buffer_info[next_res].buffer_grid[next_res_grid].data_status != DataStatus::Zero
-            {
+            if !is_zero_residual(next_res) {
                 break;
             }
             cur_buf = next_avg;
@@ -158,7 +161,7 @@ enum SqueezeInfo {
     Regular {
         in_avg: (usize, usize),
         avg_rect: Rect,
-        in_res: (usize, usize),
+        in_res: Option<(usize, usize)>,
         res_rect: Rect,
         in_next_avg: Option<(usize, usize)>,
         out_prev: Option<(usize, usize)>,
@@ -213,7 +216,21 @@ impl SqueezeInfo {
         let buf_avg = &buffers[buf_in[0]];
         let buf_res = &buffers[buf_in[1]];
         let in_grid = buf_avg.get_grid_idx(output_grid_kind, output_grid_pos);
-        let res_grid = buf_res.get_grid_idx(output_grid_kind, output_grid_pos);
+        let (in_res, res_rect) = if buf_res.info.is_empty() {
+            (
+                None,
+                Rect {
+                    origin: (0, 0),
+                    size: (0, 0),
+                },
+            )
+        } else {
+            let res_grid = buf_res.get_grid_idx(output_grid_kind, output_grid_pos);
+            (
+                Some((buf_in[1], res_grid)),
+                buf_res.get_grid_rect(frame_header, output_grid_kind, output_grid_pos),
+            )
+        };
         let pos_next = if vertical {
             (gy < buffers[buf_out].grid_shape.1 - 1).then(|| (gx, gy + 1))
         } else {
@@ -247,8 +264,8 @@ impl SqueezeInfo {
         Self::Regular {
             in_avg: (buf_in[0], in_grid),
             avg_rect,
-            in_res: (buf_in[1], res_grid),
-            res_rect: buf_res.get_grid_rect(frame_header, output_grid_kind, output_grid_pos),
+            in_res,
+            res_rect,
             in_next_avg: next_avg_grid.map(|x| (buf_in[0], x)),
             out_prev: prev_out_grid.map(|x| (buf_out, x)),
         }
@@ -277,7 +294,7 @@ impl SqueezeInfo {
         };
         SqueezeInputs {
             in_avg: borrow_channel(buffers, in_avg),
-            in_res: borrow_channel(buffers, in_res),
+            in_res: in_res.map(|x| borrow_channel(buffers, x)),
             in_next_border: in_next_avg.map(|x| borrow_border(buffers, x)),
             out_prev_border: out_prev.map(|x| borrow_border(buffers, x)),
             vertical,
@@ -293,9 +310,11 @@ impl SqueezeInfo {
         match self {
             Self::Regular { in_avg, in_res, .. } => {
                 let buf_avg = &buffers[in_avg.0].buffer_grid[in_avg.1];
-                let buf_res = &buffers[in_res.0].buffer_grid[in_res.1];
                 buf_avg.mark_used(buf_avg.can_consume(is_final), recycler);
-                buf_res.mark_used(buf_res.can_consume(is_final), recycler);
+                if let Some(in_res) = in_res {
+                    let buf_res = &buffers[in_res.0].buffer_grid[in_res.1];
+                    buf_res.mark_used(buf_res.can_consume(is_final), recycler);
+                }
             }
             Self::Upsample { upsample: u, .. } => {
                 assert!(!is_final);
@@ -361,7 +380,7 @@ impl SqueezeInfo {
 
 struct SqueezeInputs<'a> {
     in_avg: RwLockReadGuard<'a, Option<ModularChannel>>,
-    in_res: RwLockReadGuard<'a, Option<ModularChannel>>,
+    in_res: Option<RwLockReadGuard<'a, Option<ModularChannel>>>,
     in_next_border: Option<RwLockReadGuard<'a, Option<OwnedRawImage>>>,
     out_prev_border: Option<RwLockReadGuard<'a, Option<OwnedRawImage>>>,
     vertical: bool,
@@ -378,12 +397,13 @@ impl<'a> SqueezeInputs<'a> {
     }
 
     fn in_res_rect(&self, rect: Rect, storage: ModularStorage) -> RawImageRect<'_> {
-        self.in_res
-            .as_ref()
-            .unwrap()
-            .data
-            .as_rect()
-            .rect(rect.to_byte_rect_sz(storage.sample_size()))
+        self.in_res.as_ref().map_or_else(RawImageRect::empty, |g| {
+            g.as_ref()
+                .unwrap()
+                .data
+                .as_rect()
+                .rect(rect.to_byte_rect_sz(storage.sample_size()))
+        })
     }
 
     fn in_next_border(&self, rect: Rect, storage: ModularStorage) -> Option<RawImageRect<'_>> {
@@ -1275,7 +1295,9 @@ impl TransformStepChunk {
                         ..
                     } => {
                         ans.push(TransformDependency::new(in_avg.0, in_avg.1));
-                        ans.push(TransformDependency::new(in_res.0, in_res.1));
+                        if let Some(in_res) = in_res {
+                            ans.push(TransformDependency::new(in_res.0, in_res.1));
+                        }
                         if let Some(na) = in_next_avg {
                             ans.push(TransformDependency::new_order_only(na.0, na.1));
                         }

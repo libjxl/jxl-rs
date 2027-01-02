@@ -110,6 +110,14 @@ pub struct RawImageRect<'a> {
 }
 
 impl<'a> RawImageRect<'a> {
+    pub fn empty() -> RawImageRect<'a> {
+        // Safety note: an empty buffer has no accessible bytes.
+        Self {
+            data: RawImageBuffer::empty(),
+            _ph: PhantomData,
+        }
+    }
+
     #[inline(always)]
     pub fn row(&self, row: usize) -> &[u8] {
         // SAFETY: we have shared access to the accessible bytes of `self.data`.

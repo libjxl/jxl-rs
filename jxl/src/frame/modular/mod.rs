@@ -75,6 +75,10 @@ impl Debug for ChannelInfo {
 }
 
 impl ChannelInfo {
+    fn is_empty(&self) -> bool {
+        self.size.0 == 0 || self.size.1 == 0
+    }
+
     fn is_meta(&self) -> bool {
         self.shift.is_none()
     }
